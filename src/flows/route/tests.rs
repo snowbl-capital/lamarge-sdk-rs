@@ -121,6 +121,8 @@ struct State {
     aborts: usize,
     commits: Vec<Value>,
     balances: Vec<Value>,
+    /// The chain the continuations pay from.
+    via_chain_id: u64,
 }
 
 impl State {
@@ -144,13 +146,14 @@ impl State {
         let continuation = intent(&json!({
             "id": transfer, "client_transfer_id": id,
             "client_take_id": format!("transfer:{transfer}"),
-            "from": body["from"], "to": body["to"], "from_chain_id": 999, "to_chain_id": 137,
+            "from": body["from"], "to": body["to"], "from_chain_id": self.via_chain_id, "to_chain_id": 137,
             "amount_in": body["amount_in"], "min_out": body["min_out"], "payer": self.owner,
             "recipient": body["recipient"], "previous_transfer_id": body["previous_transfer_id"],
             "funding": funding, "take_id": take,
         }));
         let out = body["min_out"].as_str().unwrap();
-        let fill = settled(take, take, ("hyperliquid", "polymarket"), out, "venue");
+        let from = body["from"].as_str().unwrap();
+        let fill = settled(take, take, (from, "polymarket"), out, "venue");
         self.fills.push((take.to_owned(), vec![owned_by(&fill, self.owner)]));
         self.continuations.push(continuation.clone());
         continuation
@@ -235,6 +238,7 @@ impl Mocked {
                 via,
                 balance("polymarket", owner, None),
             ],
+            via_chain_id: 999,
         };
         edit(&mut state);
         let state = Arc::new(Mutex::new(state));
@@ -672,4 +676,70 @@ async fn a_route_through_its_own_end_is_refused_before_any_request() {
     let error = mocked.session.route(&request).await.unwrap_err();
     assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
     assert!(mocked.harness.received_only_auth().await);
+}
+
+/// Sends nothing: a continuation the mock answers already paid never asks it.
+struct Unused;
+
+impl TransactionSender for Unused {
+    fn send(&self, _: crate::Transaction) -> crate::SendFuture<'_> {
+        panic!("nothing to send")
+    }
+}
+
+/// Lighter to Polymarket through GMX, leg by leg.
+fn through_gmx(owner: Address) -> RouteRequest {
+    RouteRequest::new(
+        ClientId::new(ROUTE).unwrap(),
+        (VenueId::Lighter, VenueId::Gmx, VenueId::Polymarket),
+        amount(2_001_300),
+        amount(2_000_000),
+        RouteLeg::new(amount(2_000_000), amount(1_900_000)),
+        Recipient::Account(owner),
+    )
+    .poll_interval(Duration::ZERO)
+    .arrival_timeout(Duration::ZERO)
+}
+
+/// Leg by leg through GMX, the second take pays by its payer's own `transferOut`: a route
+/// without a sender is refused before the first take is paid, never once it delivered there.
+#[tokio::test]
+async fn a_route_through_gmx_without_a_sender_is_refused_before_any_request() {
+    let mocked = Mocked::new().await;
+    let error = mocked.session.route(&through_gmx(mocked.harness.address())).await.unwrap_err();
+    assert!(matches!(error, Error::TransactionSenderRequired), "{error:?}");
+    assert!(mocked.harness.received_only_auth().await);
+}
+
+/// A route through GMX asked to be signed at once withdraws nothing there: no sender needed.
+#[tokio::test]
+async fn a_grouped_route_through_gmx_needs_no_sender() {
+    let mocked = Mocked::new().await;
+    let request = through_gmx(mocked.harness.address()).grouped(true);
+    let error = mocked.session.route(&request).await.unwrap_err();
+    assert!(!matches!(error, Error::TransactionSenderRequired), "{error:?}");
+}
+
+/// Leg by leg through GMX, the second transfer runs with the route's sender, which pays its
+/// `transferOut`.
+#[tokio::test]
+async fn a_route_through_gmx_continues_with_its_sender() {
+    let mocked = Mocked::with(|state| {
+        state.first["to"] = json!("gmx");
+        state.first["to_chain_id"] = json!(42161);
+        let fill = settled(FILL, FILL, ("lighter", "gmx"), "2000000", "venue");
+        state.fills[0].1 = vec![owned_by(&fill, state.owner)];
+        state.first["continuable"] = json!("2000000");
+        state.balances[1]["venue"] = json!("gmx");
+        state.second["from"] = json!("gmx");
+        state.second["from_chain_id"] = json!(42161);
+        state.via_chain_id = 42161;
+    })
+    .await;
+    let request = through_gmx(mocked.harness.address());
+    let outcome = mocked.session.route_with(&request, None, Some(&Unused)).await.unwrap();
+    let RouteOutcome::Settled { second_transfer, .. } = outcome else { panic!("settled") };
+    assert_eq!(second_transfer, transfer_id(CONTINUATION));
+    let [continuation] = mocked.continuation_bodies().await.try_into().unwrap();
+    assert_eq!(continuation["from"], "gmx");
 }

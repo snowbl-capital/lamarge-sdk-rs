@@ -4,6 +4,12 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-29
+
+### Fixed
+
+- A route through GMX taken leg by leg, as `move_funds` runs LaMarge's part, pays its second take with the route's sender, which sends GMX's `transferOut`: it no longer ends in `TransactionSenderRequired` after its first take paid, leaving the funds on GMX. Without a sender for the session paying on GMX, the route is refused with `TransactionSenderRequired` before any request, as the TypeScript SDK refuses it.
+
 ## [0.5.0] - 2026-11-24
 
 ### Changed
@@ -60,7 +66,9 @@ All notable changes to this crate are documented here. The format is based on [K
 - Features `aws-lc-rs` (default) and `ring` select the rustls provider.
 - `ClientBuilder::lighter_reads`: the SDK's reads of Lighter's public API go through the caller's `LighterReads`, from its address and within its rate budget.
 
-[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.5.1
+[0.5.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.5.0
 [0.4.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.4.0
 [0.3.1]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.3.1
 [0.3.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.3.0

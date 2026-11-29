@@ -31,16 +31,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
-          tool: cargo-hack
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
-      - run: cargo clippy --all-targets --no-default-features --features ring --locked -- -D warnings
-      - run: cargo test --all-features --locked
-      - run: cargo doc --all-features --no-deps --locked
-        env:
-          RUSTDOCFLAGS: -D warnings
-      # --no-dev-deps rewrites the manifest and lockfile for the run, so it cannot be --locked; the steps above are.
-      - run: cargo hack check --feature-powerset --at-least-one-of aws-lc-rs,ring --no-dev-deps
+          tool: cargo-hack,cargo-deny@0.20.2
+      - run: scripts/check.sh
 
   msrv:
     if: github.event_name != 'schedule'
@@ -74,19 +66,6 @@ jobs:
       - run: cargo +nightly doc --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
-
-  deny:
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install --profile minimal
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: cargo-deny@0.20.2
-      - name: Advisories, licences and sources
-        run: cargo deny check
 
   live:
     if: github.event_name == 'schedule' || inputs.live

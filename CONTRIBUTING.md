@@ -4,17 +4,7 @@ This repository mirrors each release of the `lamarge` crate from LaMarge's repos
 
 ## Checks
 
-`.github/workflows/ci.yml` runs them on every push:
-
-```sh
-cargo deny check
-cargo fmt --check
-cargo clippy --all-targets --all-features --locked -- -D warnings
-cargo clippy --all-targets --no-default-features --features ring --locked -- -D warnings
-cargo test --all-features --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps --locked
-cargo hack check --feature-powerset --at-least-one-of aws-lc-rs,ring --no-dev-deps
-```
+`scripts/check.sh` runs them: cargo-deny, rustfmt, Clippy with each TLS provider, the tests, the docs and cargo-hack's feature powerset. `.github/workflows/ci.yml` runs it on every push and `release.yml` before publishing.
 
 CI also builds at the MSRV (`cargo hack --rust-version check --all-features --locked`) and as docs.rs does (nightly). `cargo test --locked --test live -- --ignored` runs the read-only tests against production; CI runs them weekly and on demand.
 

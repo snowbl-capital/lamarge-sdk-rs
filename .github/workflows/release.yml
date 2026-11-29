@@ -24,15 +24,7 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-hack,cargo-semver-checks,cargo-deny@0.20.2
-      - run: cargo deny check
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
-      - run: cargo clippy --all-targets --no-default-features --features ring --locked -- -D warnings
-      - run: cargo test --all-features --locked
-      - run: cargo doc --all-features --no-deps --locked
-        env:
-          RUSTDOCFLAGS: -D warnings
-      - run: cargo hack check --feature-powerset --at-least-one-of aws-lc-rs,ring --no-dev-deps
+      - run: scripts/check.sh
       # Against the latest published version; before 1.0 only a minor may break.
       - name: Semver against crates.io
         run: |

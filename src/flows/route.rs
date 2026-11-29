@@ -390,7 +390,9 @@ impl Session {
     /// it there. `via` is the session of the account linked on `via`, when another than this
     /// one: it receives the first take and pays the second. Taken take by take, the second is a
     /// transfer from `via`: through Hyperliquid or Polymarket, its payer signs a withdrawal from
-    /// there, whatever `from` is. `sender` sends the first transfer's conversion.
+    /// there, whatever `from` is; from GMX, its payer sends its own `transferOut`. `sender` sends
+    /// the first transfer's conversion and, with no other `via` session, the second's
+    /// `transferOut`.
     ///
     /// With [`RouteRequest::grouped`], a route whose first take pays inside a venue through an
     /// escrow venue ([`groupable`]) is signed at once: both takes are checked, signed back to
@@ -403,6 +405,8 @@ impl Session {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`] before any request for a route through `from` or `to`.
+    /// - [`Error::TransactionSenderRequired`] before any request for a route through GMX not
+    ///   asked to be signed at once, without a sender for the session paying there.
     /// - [`Error::RouteNotCommitted`] for a route asked to be signed at once that could not
     ///   commit; it is aborted first, no payment of it in force, its first take still prepared
     ///   to sign alone.
@@ -415,7 +419,9 @@ impl Session {
     ) -> Result<RouteOutcome> {
         let span = tracing::info_span!("lamarge.route", client_transfer_id = %request.id);
         let hub = via.unwrap_or(self);
-        let run = Run { session: self, hub, request, sender };
+        // The sender sends this session's transactions: the second transfer's only when it pays it.
+        let hub_sender = if via.is_none() { sender } else { None };
+        let run = Run { session: self, hub, request, sender, hub_sender };
         match Box::pin(run.run().instrument(span)).await {
             Ok(outcome) => Ok(outcome),
             Err(Halt::Pending(first, second_transfer, reason)) => {
@@ -431,6 +437,7 @@ struct Run<'a> {
     hub: &'a Session,
     request: &'a RouteRequest,
     sender: Option<&'a dyn TransactionSender>,
+    hub_sender: Option<&'a dyn TransactionSender>,
 }
 
 /// What the first take delivered on `via`, when its last part was released, and whether it was
@@ -664,6 +671,12 @@ impl Run<'_> {
             request.recipient,
         );
         take::validate(&then)?;
+        // Taken take by take, the second pays from GMX by its payer's own `transferOut`: checked
+        // before anything is asked, never once the first take paid. A grouped route keeps the
+        // first delivery in escrow and withdraws nothing there.
+        if !request.grouped && request.via == VenueId::Gmx && self.hub_sender.is_none() {
+            return Err(Error::TransactionSenderRequired);
+        }
         Ok(())
     }
 
@@ -802,7 +815,11 @@ impl Run<'_> {
             .poll_interval(request.poll_interval)
             .arrival_timeout(request.arrival_timeout);
         transfer.previous = Some(first.id);
-        match Box::pin(self.hub.transfer(&transfer)).await? {
+        let outcome = match self.hub_sender {
+            Some(sender) => Box::pin(self.hub.transfer_with(&transfer, sender)).await,
+            None => Box::pin(self.hub.transfer(&transfer)).await,
+        };
+        match outcome? {
             TransferOutcome::Filled { intent, fills } => Ok((intent.id, fills)),
             TransferOutcome::Pending { intent, reason } => {
                 Err(pending(first.clone(), Some(intent.id), reason))
