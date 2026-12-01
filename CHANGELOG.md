@@ -4,6 +4,12 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-01
+
+### Changed
+
+- GMX's current `MultichainTransferRouter`, `0xc993ef170859dae0241a3c12b8186e456fa1c1b0`: GMX retired `0x3f6772b95423fc03264adf90efb8a9922b6c8c6e` on 2026-11-27, and it refuses every call since. A transfer, route or move from GMX sends `transferOut` to the new router with GMX's six-field `BridgeOutParams`, no bridge provider and a zero bridge fee (selector `0x794778ef`); older versions send the retired router's call, which reverts. A bridge into a GMX account calls the new router, so this version refuses the orders an older server asks for, and older versions refuse the new ones.
+
 ## [0.6.0] - 2026-12-01
 
 ### Added
@@ -92,7 +98,8 @@ All notable changes to this crate are documented here. The format is based on [K
 - Features `aws-lc-rs` (default) and `ring` select the rustls provider.
 - `ClientBuilder::lighter_reads`: the SDK's reads of Lighter's public API go through the caller's `LighterReads`, from its address and within its rate budget.
 
-[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.7.0
 [0.6.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.6.0
 [0.5.1]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.5.1
 [0.5.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.5.0

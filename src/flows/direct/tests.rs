@@ -439,7 +439,7 @@ async fn a_gmx_withdrawal_is_one_transfer_out() {
     s.run().await.unwrap();
     let [transfer_out] = s.sent().try_into().unwrap();
     assert_eq!((transfer_out.chain_id, transfer_out.to), (42_161, gmx::TRANSFER_ROUTER));
-    assert!(transfer_out.data.starts_with(&[0x0b, 0x90, 0x66, 0xd9]));
+    assert!(transfer_out.data.starts_with(&[0x79, 0x47, 0x78, 0xef]));
     assert_eq!(transfer_out.id, format!("lamarge.direct.{OPERATION}.withdrawal"));
     let received = s.harness.server.received_requests().await.unwrap();
     assert!(received.iter().all(|request| {
@@ -598,8 +598,33 @@ async fn inspection_accepts_only_canonical_own_account_calls() {
     let g = Scenario::withdrawal().await;
     g.run().await.unwrap();
     let owner = g.harness.address();
-    let inspection = inspected(&g.sent()[0], owner, owner).unwrap();
+    let withdrawal = &g.sent()[0];
+    let inspection = inspected(withdrawal, owner, owner).unwrap();
     assert_eq!(inspection.step, DirectStep::Withdrawal);
+    // The router GMX retired, and its five-field call, which it now refuses.
+    let word = |value: U256| format!("{value:064x}");
+    let token = U256::from_be_slice(deployments::GMX.token.as_slice());
+    let five_fields = format!(
+        "0b9066d9{}{}{}{}{}{}{}",
+        word(U256::from(32u8)),
+        word(token),
+        word(U256::from(10_000_000u64)),
+        word(U256::ZERO),
+        word(U256::ZERO),
+        word(U256::from(0xa0u8)),
+        word(U256::ZERO),
+    );
+    let retired = Transaction {
+        to: address!("3f6772b95423fc03264adf90efb8a9922b6c8c6e"),
+        ..withdrawal.clone()
+    };
+    let five = Transaction {
+        data: alloy_primitives::hex::decode(five_fields).unwrap(),
+        ..withdrawal.clone()
+    };
+    for changed in [retired, five] {
+        assert!(inspected(&changed, owner, owner).is_err());
+    }
 }
 
 /// "isolated signers accept a deposit to the request's recipient and refuse another".

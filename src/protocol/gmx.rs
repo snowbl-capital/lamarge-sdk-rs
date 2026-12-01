@@ -9,6 +9,14 @@ use super::relay::GMX_ROUTER;
 use crate::deployments;
 
 alloy_sol_types::sol! {
+    /// GMX's `BridgeFeeParams`.
+    struct BridgeFeeParams {
+        address feeToken;
+        uint256 feeAmount;
+        address[] feeSwapPath;
+        uint256 minOutputAmount;
+    }
+
     /// GMX's `BridgeOutParams`.
     struct BridgeOutParams {
         address token;
@@ -16,6 +24,7 @@ alloy_sol_types::sol! {
         uint256 minAmountOut;
         address provider;
         bytes data;
+        BridgeFeeParams bridgeFee;
     }
 
     function transferOut(BridgeOutParams params);
@@ -24,8 +33,9 @@ alloy_sol_types::sol! {
 /// GMX's `MultichainTransferRouter` on Arbitrum.
 pub const TRANSFER_ROUTER: alloy_primitives::Address = GMX_ROUTER;
 
-/// `transferOut((token, amount, 0, 0x0, 0x))`: `amount` of Arbitrum USDC from the sender's GMX
-/// Account to the sender's own address, never elsewhere.
+/// `transferOut((token, amount, 0, 0x0, 0x, (0x0, 0, [], 0)))`, with no bridge provider and no
+/// bridge fee: `amount` of Arbitrum USDC from the sender's GMX Account to the sender's own address,
+/// never elsewhere.
 pub fn transfer_out(amount: U256) -> Bytes {
     let params = BridgeOutParams {
         token: deployments::GMX.token,
@@ -33,6 +43,12 @@ pub fn transfer_out(amount: U256) -> Bytes {
         minAmountOut: U256::ZERO,
         provider: alloy_primitives::Address::ZERO,
         data: Bytes::new(),
+        bridgeFee: BridgeFeeParams {
+            feeToken: alloy_primitives::Address::ZERO,
+            feeAmount: U256::ZERO,
+            feeSwapPath: Vec::new(),
+            minOutputAmount: U256::ZERO,
+        },
     };
     transferOutCall { params }.abi_encode().into()
 }

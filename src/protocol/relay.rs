@@ -36,8 +36,9 @@ pub(crate) const SOLVER: Address = address!("f70da97812cb96acdf810712aa562db8dfa
 /// The solver's chain.
 pub(crate) const SOLVER_CHAIN_ID: &str = "base";
 
-/// GMX's `MultichainTransferRouter` on Arbitrum: `bridgeIn` credits what its vault received.
-pub(crate) const GMX_ROUTER: Address = address!("3f6772b95423fc03264adf90efb8a9922b6c8c6e");
+/// GMX's `MultichainTransferRouter` on Arbitrum: `bridgeIn` credits what its vault received. GMX
+/// replaces it when it upgrades its logic, and the retired one refuses every call.
+pub(crate) const GMX_ROUTER: Address = address!("c993ef170859dae0241a3c12b8186e456fa1c1b0");
 /// GMX's multichain vault on Arbitrum.
 pub(crate) const GMX_VAULT: Address = address!("ceaadfaf6a8c489b250e407987877c5fdfcdbe6e");
 /// LaMarge's `RelayCredit`, the same address on Polygon and BSC: it deposits the router's whole balance into a

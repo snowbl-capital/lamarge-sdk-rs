@@ -178,7 +178,7 @@ fn inspect(
         let (step, token) = (DirectStep::Convert, POLYGON_USDC);
         return Ok(DirectInspection { step, venue, token, recipient: owner, amount, minimum });
     }
-    if venue == VenueId::Gmx && to == gmx::TRANSFER_ROUTER && data.len() == 4 + 7 * 32 {
+    if venue == VenueId::Gmx && to == gmx::TRANSFER_ROUTER && data.len() == 4 + 13 * 32 {
         let amount = read_amount(data, 2);
         if amount.get().is_zero() || data != gmx::transfer_out(amount.get()).to_vec().as_slice() {
             return Err(differs(details::DIRECT_TRANSACTION));
