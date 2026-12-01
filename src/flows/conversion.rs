@@ -12,7 +12,7 @@ use crate::{
     Error, Result, SendError, SendStatus, Session, Transaction, TransactionSender,
     deployments::{self, POLYMARKET},
     error::VerificationError,
-    model::{ConversionState, TransferIntent, WalletConversion},
+    model::{ConversionState, EscrowChain, TransferIntent, WalletConversion},
     protocol::checks::{
         details::{self, changed, differs, stale, unsupported},
         funding::check_wallet_funding,
@@ -21,20 +21,47 @@ use crate::{
     types::{Amount, VenueId},
 };
 
-/// The converter the escrow's conversion is pinned to.
-const CONVERTER: Address = address!("2d31ff03f5da1c385a64d764389962c160e789f8");
+/// The converter the escrow's conversion of Polygon native USDC into pUSD is pinned to.
+pub const POLYGON_FUNDING_CONVERTER: Address = address!("2d31ff03f5da1c385a64d764389962c160e789f8");
+/// Polygon's native USDC, which a conversion spends: Polymarket's wallet token.
+pub const POLYGON_USDC: Address = match POLYMARKET.wallet_token {
+    Some(token) => token,
+    None => Address::ZERO,
+};
 /// The least native USDC a conversion converts: one cent.
-const LEAST_CONVERTED: u64 = 10_000;
+pub(super) const LEAST_CONVERTED: u64 = 10_000;
 /// How far ahead a conversion's deadline may be: the server's 30 minutes and 15 seconds of skew.
-const DEADLINE_WINDOW_SECONDS: i64 = 1_815;
+pub(super) const DEADLINE_WINDOW_SECONDS: i64 = 1_815;
 /// `approve(address,uint256)`.
-const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
+pub(super) const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
 /// The escrow's `convert(uint256 amountIn, uint256 minOut, uint256 nonce, uint256 deadline)`.
-const CONVERT: [u8; 4] = [0x32, 0x0a, 0x91, 0xb1];
+pub(super) const CONVERT: [u8; 4] = [0x32, 0x0a, 0x91, 0xb1];
 
-/// The native USDC on Polygon a conversion spends.
-fn native_usdc() -> Address {
-    POLYMARKET.wallet_token.unwrap_or(Address::ZERO)
+/// The least pUSD the escrow lets a conversion of `amount_in` native USDC return:
+/// `⌈amount_in × 9 995 / 10 000⌉`; `None` on overflow.
+pub fn conversion_minimum(amount_in: Amount) -> Option<Amount> {
+    let scaled = amount_in.get().checked_mul(U256::from(deployments::WALLET_SWAP_MIN_BPS))?;
+    Some(Amount::new(scaled.div_ceil(U256::from(10_000u16))))
+}
+
+/// The Polygon conversion `chain` advertises is the pinned one: [`POLYGON_FUNDING_CONVERTER`],
+/// [`POLYGON_USDC`] of six decimals, and the escrow's floor.
+///
+/// # Errors
+///
+/// `Verification(Unsupported)` when `chain` advertises no conversion, `Verification(Differs)`
+/// when it advertises another.
+pub fn check_conversion_capability(chain: &EscrowChain) -> Result<()> {
+    let capability = chain
+        .wallet_funding
+        .as_ref()
+        .and_then(|funding| funding.conversion.as_ref())
+        .ok_or(unsupported(details::WALLET_FUNDING))?;
+    let pinned = capability.converter == POLYGON_FUNDING_CONVERTER
+        && capability.token == POLYGON_USDC
+        && capability.decimals == POLYMARKET.decimals
+        && capability.min_out_bps == u32::from(deployments::WALLET_SWAP_MIN_BPS);
+    if pinned { Ok(()) } else { Err(differs(details::WALLET_FUNDING).into()) }
 }
 
 /// A conversion funding a wallet-funded transfer from Polymarket: `amount_in` native USDC into
@@ -73,14 +100,8 @@ impl ConversionTerms {
     /// At least one cent, and a floor no lower than the escrow's.
     pub(super) fn valid(&self) -> bool {
         self.amount_in.get() >= U256::from(LEAST_CONVERTED)
-            && floor(self.amount_in).is_some_and(|floor| self.min_out.get() >= floor)
+            && conversion_minimum(self.amount_in).is_some_and(|floor| self.min_out >= floor)
     }
-}
-
-/// The least the escrow lets a conversion of `amount_in` return: `⌈amount_in × 9 995 / 10 000⌉`.
-fn floor(amount_in: Amount) -> Option<U256> {
-    let scaled = amount_in.get().checked_mul(U256::from(deployments::WALLET_SWAP_MIN_BPS))?;
-    Some(scaled.div_ceil(U256::from(10_000u16)))
 }
 
 /// What a conversion will ask the sender for, read before anything is asked.
@@ -359,7 +380,7 @@ async fn approve(
     data.extend_from_slice(&[0; 12]);
     data.extend_from_slice(terms.escrow.as_slice());
     data.extend_from_slice(&terms.amount_in.get().to_be_bytes::<32>());
-    match sender.send(transaction(id.to_owned(), native_usdc(), data)).await {
+    match sender.send(transaction(id.to_owned(), POLYGON_USDC, data)).await {
         Ok(hash) => {
             records::save(journal, key, &Asked { hash: Some(hash), refused: false }, true).await?;
             Ok(Progress::Waiting)
@@ -400,8 +421,8 @@ fn pinned(session: &Session, conversion: &WalletConversion) -> Result<Terms> {
         && conversion.escrow.is_some()
         && conversion.escrow == escrow
         && conversion.payer == Some(session.address())
-        && conversion.token == Some(native_usdc())
-        && conversion.converter == Some(CONVERTER);
+        && conversion.token == Some(POLYGON_USDC)
+        && conversion.converter == Some(POLYGON_FUNDING_CONVERTER);
     let (Some(id), Some(escrow), Some(nonce), Some(deadline), true) =
         (conversion.id, conversion.escrow, conversion.nonce, conversion.deadline, ok)
     else {
@@ -429,16 +450,8 @@ async fn check_capability(session: &Session) -> Result<Address> {
     if deployments::escrow(POLYMARKET.id, session.escrow_environment()) != Some(chain.escrow) {
         return Err(differs(details::ESCROW).into());
     }
-    let capability = chain
-        .wallet_funding
-        .as_ref()
-        .and_then(|funding| funding.conversion.as_ref())
-        .ok_or(unsupported(details::WALLET_FUNDING))?;
-    let pinned = capability.converter == CONVERTER
-        && capability.token == native_usdc()
-        && capability.decimals == POLYMARKET.decimals
-        && capability.min_out_bps == u32::from(deployments::WALLET_SWAP_MIN_BPS);
-    if pinned { Ok(chain.escrow) } else { Err(differs(details::WALLET_FUNDING).into()) }
+    check_conversion_capability(chain)?;
+    Ok(chain.escrow)
 }
 
 /// The native USDC balance and allowance of a fresh, checked wallet read on `escrow`.
@@ -451,7 +464,7 @@ fn convertible(
         (&VenueId::Polymarket, session.address(), session.escrow_environment());
     check_wallet_funding(funds, venue, payer, environment, session.transport().now())?;
     let balance = funds.conversion.as_ref().ok_or(unsupported(details::WALLET_FUNDING))?;
-    if funds.escrow != escrow || balance.token != native_usdc() {
+    if funds.escrow != escrow || balance.token != POLYGON_USDC {
         return Err(differs(details::WALLET_FUNDS).into());
     }
     Ok(balance.clone())

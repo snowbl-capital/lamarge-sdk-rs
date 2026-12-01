@@ -417,3 +417,29 @@ async fn the_account_withdrawn_from_must_be_the_sessions() {
     }
     assert_eq!(count(&harness, "POST", PREPARE).await, 0);
 }
+
+/// `withdraw.test.ts` "a standard Hyperliquid account withdraws from trade.xyz as asked".
+#[tokio::test]
+async fn a_standard_hyperliquid_account_withdraws_from_trade_xyz_as_asked() {
+    let mut from_xyz = hyperliquid_withdrawal();
+    from_xyz["message"]["sourceDex"] = json!("xyz");
+    let journal = Journal::new(MemoryStore::new());
+    let (harness, session) =
+        withdrawer(journal, &[VENUE_WALLET], Some(from_xyz), vec![relayed()]).await;
+    let xyz = hyperliquid_request().dex(Dex::Xyz);
+    session.withdraw(&xyz).await.unwrap();
+    assert_eq!(
+        harness.bodies("POST", PREPARE).await,
+        [json!({"venue": "hyperliquid", "amount": "12500000", "to": "signer", "dex": "xyz"})]
+    );
+    // The perps answered for trade.xyz sign nothing.
+    let journal = Journal::new(MemoryStore::new());
+    let (harness, session) =
+        withdrawer(journal, &[VENUE_WALLET], Some(hyperliquid_withdrawal()), vec![relayed()]).await;
+    let Err(Error::Verification(error)) = session.withdraw(&xyz).await else { panic!() };
+    assert_eq!(error.detail, details::SOURCE_DEX);
+    assert_eq!(harness.flow_signatures(), 0);
+    // Only Hyperliquid has a trade.xyz balance, refused before any request.
+    let elsewhere = request("xyz-pm", VenueId::Polymarket, 1, WithdrawTo::Signer).dex(Dex::Xyz);
+    assert!(matches!(session.withdraw(&elsewhere).await, Err(Error::InvalidRequest(_))));
+}

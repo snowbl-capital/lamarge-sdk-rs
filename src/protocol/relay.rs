@@ -46,8 +46,11 @@ pub(crate) const RELAY_CREDIT: Address = address!("2a9775e3e4b88b1b4f96a71bb53d2
 
 /// How a Relay chain names accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Vm {
+#[non_exhaustive]
+pub enum Vm {
+    /// EVM addresses and token contracts.
     Evm,
+    /// `HyperCore` addresses and token ids.
     Hyperliquid,
     /// Accounts and currencies are indexes.
     Lighter,
@@ -56,15 +59,20 @@ pub(crate) enum Vm {
 /// A Relay endpoint: Relay's chain name and id, the currency as orders write it, and the
 /// decimals on each side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RelayEndpoint {
-    pub(crate) chain: &'static str,
-    pub(crate) chain_id: u64,
-    pub(crate) currency: &'static str,
+#[non_exhaustive]
+pub struct RelayEndpoint {
+    /// Relay's chain name.
+    pub chain: &'static str,
+    /// Relay's chain id.
+    pub chain_id: u64,
+    /// The currency as Relay's orders write it.
+    pub currency: &'static str,
     /// Relay's decimals.
-    pub(crate) decimals: u8,
+    pub decimals: u8,
     /// The endpoint's own decimals: LaMarge counts `HyperCore` USDC in 6, Relay in 8.
-    pub(crate) units: u8,
-    pub(crate) vm: Vm,
+    pub units: u8,
+    /// How the chain names accounts.
+    pub vm: Vm,
 }
 
 impl RelayEndpoint {
@@ -84,7 +92,7 @@ const fn evm(
 }
 
 /// Wallet tokens a bridge can start from or deliver to.
-pub(crate) const WALLETS: [RelayEndpoint; 5] = [
+pub const WALLETS: [RelayEndpoint; 5] = [
     evm("hyperevm", 999, "0xb88339cb7199b77e23db6e890353e22632ba630f", 6),
     evm("polygon", 137, "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb", 6),
     evm("polygon", 137, "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359", 6),
@@ -127,11 +135,16 @@ pub(crate) fn account(venue: &MoveVenue) -> Option<&'static RelayEndpoint> {
 /// The least a call-credited account receives: Polymarket's deposit minimum, 5 pUSD; GMX and
 /// Aster have none.
 pub(crate) fn account_minimum(venue: &MoveVenue) -> U256 {
-    match venue {
-        MoveVenue::Polymarket => U256::from(5_000_000u32),
-        _ => U256::ZERO,
-    }
+    ACCOUNT_MINIMUMS
+        .iter()
+        .find(|(minimum_venue, _)| minimum_venue == venue)
+        .map_or(U256::ZERO, |(_, minimum)| *minimum)
 }
+
+/// The least an account accepts as a deposit, in its venue's base units: Polymarket's 5 pUSD. A
+/// bridge credits at least this much; other venues have no minimum.
+pub const ACCOUNT_MINIMUMS: [(MoveVenue, U256); 1] =
+    [(MoveVenue::Polymarket, U256::from_limbs([5_000_000, 0, 0, 0]))];
 
 /// Venue accounts a bridge debits: `HyperCore` only (Polymarket and GMX first move to the
 /// payer's wallet).
@@ -146,7 +159,7 @@ pub(crate) fn is_call_venue(venue: &MoveVenue) -> bool {
 
 /// The Relay endpoint of `endpoint` as an origin (`origin`) or a destination; refused for
 /// anything LaMarge does not bridge.
-pub(crate) fn relay_endpoint(
+pub fn relay_endpoint(
     endpoint: &MoveEndpoint,
     origin: bool,
 ) -> Result<&'static RelayEndpoint, VerificationError> {
@@ -169,12 +182,12 @@ fn scale(endpoint: &RelayEndpoint) -> U256 {
 }
 
 /// `amount` in the endpoint's own units, in Relay's (`HyperCore`: × 100, exact).
-pub(crate) fn to_relay_units(amount: U256, endpoint: &RelayEndpoint) -> Option<U256> {
+pub fn to_relay_units(amount: U256, endpoint: &RelayEndpoint) -> Option<U256> {
     amount.checked_mul(scale(endpoint))
 }
 
 /// A Relay amount in the endpoint's own units, rounded down.
-pub(crate) fn from_relay_units(amount: U256, endpoint: &RelayEndpoint) -> U256 {
+pub fn from_relay_units(amount: U256, endpoint: &RelayEndpoint) -> U256 {
     amount / scale(endpoint)
 }
 
@@ -447,9 +460,9 @@ impl Order {
     }
 }
 
-/// The order's id: Relay's EIP-712 hash of `order`.
-#[cfg(test)]
-pub(crate) fn relay_order_id(order: &Value) -> Result<B256, VerificationError> {
+/// The order's id: Relay's EIP-712 hash of `order` as Relay serves it, Lighter's accounts
+/// hashed as 16-byte indexes.
+pub fn relay_order_id(order: &Value) -> Result<B256, VerificationError> {
     Order::read(order)?.id().ok_or(differs(details::BRIDGE_ORDER))
 }
 
@@ -479,11 +492,7 @@ fn call(to: Address, data: &[u8]) -> Bytes {
 
 /// The calls the router runs to credit `recipient`'s account on `venue` (Polymarket, GMX, Aster) with its whole
 /// balance of the venue's token, at least `least`, then sweep what any call left to `recipient`'s wallet.
-pub(crate) fn destination_calls(
-    venue: &MoveVenue,
-    recipient: Address,
-    least: U256,
-) -> Option<Vec<Bytes>> {
+pub fn destination_calls(venue: &MoveVenue, recipient: Address, least: U256) -> Option<Vec<Bytes>> {
     if least.is_zero() {
         return None;
     }
@@ -654,17 +663,20 @@ pub(crate) fn check_bridge_order(
 /// A wallet-origin bridge's transactions: an `approve` of `amount` to the depository, needed
 /// only when the allowance is short, then the deposit.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Transactions {
-    pub(crate) chain_id: u64,
-    pub(crate) token: Address,
-    /// To `token`.
-    pub(crate) approve: Bytes,
-    /// To [`DEPOSITORY`].
-    pub(crate) deposit: Bytes,
+#[non_exhaustive]
+pub struct Transactions {
+    /// The origin chain.
+    pub chain_id: u64,
+    /// The token deposited.
+    pub token: Address,
+    /// The `approve` calldata, to `token`.
+    pub approve: Bytes,
+    /// The deposit calldata, to Relay's depository.
+    pub deposit: Bytes,
 }
 
 /// The deposit of `amount` (origin units) for order `id` from `payer`'s wallet `origin`.
-pub(crate) fn bridge_transactions(
+pub fn bridge_transactions(
     id: B256,
     origin: &RelayEndpoint,
     payer: Address,
@@ -683,7 +695,7 @@ pub(crate) fn bridge_transactions(
 
 /// A part's floor, in destination units: its share of the move's `min_out` at the move's rate,
 /// rounded up. `None` for an empty move or above `2^256 - 1`.
-pub(crate) fn part_floor(part: U256, min_out: U256, amount_in: U256) -> Option<U256> {
+pub fn part_floor(part: U256, min_out: U256, amount_in: U256) -> Option<U256> {
     if amount_in.is_zero() {
         return None;
     }
@@ -692,7 +704,7 @@ pub(crate) fn part_floor(part: U256, min_out: U256, amount_in: U256) -> Option<U
 
 /// A `HyperCore` bridge's nonce, which the payer's send spends: a millisecond timestamp under
 /// 30 minutes old and at most 5 minutes ahead of `now_ms`.
-pub(crate) fn check_bridge_nonce(nonce: u64, now_ms: i64) -> Result<u64, VerificationError> {
+pub fn check_bridge_nonce(nonce: u64, now_ms: i64) -> Result<u64, VerificationError> {
     let nonce_ms = i64::try_from(nonce).map_err(|_| differs(details::NONCE))?;
     let fresh = nonce_ms > now_ms - 1_800_000 && nonce_ms < now_ms + 300_000;
     if fresh { Ok(nonce) } else { Err(differs(details::NONCE)) }
@@ -700,7 +712,7 @@ pub(crate) fn check_bridge_nonce(nonce: u64, now_ms: i64) -> Result<u64, Verific
 
 /// Relay's nonce mapping the `HyperCore` payer signs: it ties `nonce` to the order before the
 /// `SendAsset` with that nonce reaches Relay.
-pub(crate) fn bridge_authorization(id: B256, payer: Address, nonce: u64) -> TypedData {
+pub fn bridge_authorization(id: B256, payer: Address, nonce: u64) -> TypedData {
     let mapping = typed::NonceMapping {
         chainId: HYPERCORE.chain.to_owned(),
         wallet: payer,

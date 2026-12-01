@@ -13,6 +13,7 @@ use super::{
 use crate::{
     deployments,
     error::VerificationError,
+    model::Dex,
     protocol::{
         aster,
         eip712::{self, Message, Withdraw},
@@ -23,19 +24,50 @@ use crate::{
     types::{Amount, VenueId},
 };
 
-/// Checks a withdrawal (`POST /v1/withdrawals/prepare`) of exactly `amount` from `signer`'s
-/// account on `venue` to `destination` at `at`: on Hyperliquid to the signer's own HyperEVM
-/// address through USDC's bridge, on Polymarket to `destination`, without fee. Aster's
-/// withdrawals (`Action`) are not supported.
-pub(crate) fn check_withdrawal(
+/// Checks a withdrawal of exactly `amount` from `signer`'s account on `venue` to `destination`
+/// at `at`, as the TypeScript SDK's `checkWithdrawal` does: on Hyperliquid to the signer's own
+/// HyperEVM address through USDC's bridge, on Polymarket to `destination` without fee, and on
+/// Aster an `Action` withdrawing to the signer's own address on BSC, `amount` arriving there
+/// after Aster's fee of 2 USDT at most, its nonce within a minute. With [`Dex::Xyz`], a standard
+/// Hyperliquid account's trade.xyz balance pays it instead of its perps; any other venue refuses
+/// a dex.
+pub fn check_withdrawal(
     raw: &Value,
     venue: &VenueId,
     signer: Address,
     destination: Address,
     amount: Amount,
     at: DateTime<Utc>,
+    dex: Option<&Dex>,
+) -> Result<Verified, VerificationError> {
+    if *venue == VenueId::Aster {
+        if dex.is_some() {
+            return Err(differs(details::VENUE));
+        }
+        check_aster_withdrawal(raw, signer, destination, positive(amount)?, at)
+    } else {
+        check_margin_withdrawal(raw, venue, signer, destination, amount, at, dex)
+    }
+}
+
+/// Checks a withdrawal (`POST /v1/withdrawals/prepare`) of exactly `amount` from `signer`'s
+/// account on `venue` to `destination` at `at`: on Hyperliquid to the signer's own HyperEVM
+/// address through USDC's bridge, on Polymarket to `destination`, without fee. Aster's
+/// withdrawals (`Action`) are refused: the SDK's flows sign none. With [`Dex::Xyz`], a standard
+/// Hyperliquid account's trade.xyz balance pays it instead of its perps.
+pub(crate) fn check_margin_withdrawal(
+    raw: &Value,
+    venue: &VenueId,
+    signer: Address,
+    destination: Address,
+    amount: Amount,
+    at: DateTime<Utc>,
+    dex: Option<&Dex>,
 ) -> Result<Verified, VerificationError> {
     let amount = positive(amount)?;
+    if dex.is_some() && *venue != VenueId::Hyperliquid {
+        return Err(differs(details::VENUE));
+    }
     match venue {
         VenueId::Hyperliquid => {
             let (parsed, not_after) = check_send_asset(raw, amount, at)?;
@@ -47,7 +79,7 @@ pub(crate) fn check_withdrawal(
             {
                 return Err(differs(details::DESTINATION));
             }
-            if !["", "spot"].contains(&send.source_dex.as_str()) {
+            if !source_dexes(dex)?.contains(&send.source_dex.as_str()) {
                 return Err(differs(details::SOURCE_DEX));
             }
             if send.destination_dex != "spot" {
@@ -76,18 +108,23 @@ pub(crate) fn check_withdrawal(
 /// Checks a send (`POST /v1/withdrawals/prepare` with a recipient) of exactly `amount` from
 /// `signer`'s account on `venue` to `recipient`, another account of the same venue, at `at`. A
 /// Polymarket wallet shows only the operation's hash: it is rebuilt from the typed data's `op`,
-/// whose terms are checked.
-pub(crate) fn check_send(
+/// whose terms are checked. With [`Dex::Xyz`], a standard Hyperliquid account's trade.xyz
+/// balance pays it instead of its perps.
+pub fn check_send(
     raw: &Value,
     venue: &VenueId,
     signer: Address,
     recipient: Address,
     amount: Amount,
     at: DateTime<Utc>,
+    dex: Option<&Dex>,
 ) -> Result<Verified, VerificationError> {
     let amount = positive(amount)?;
     if recipient == signer {
         return Err(differs(details::RECIPIENT));
+    }
+    if dex.is_some() && *venue != VenueId::Hyperliquid {
+        return Err(differs(details::VENUE));
     }
     match venue {
         VenueId::Polymarket => check_polymarket_send(raw, signer, recipient, amount, at),
@@ -99,7 +136,7 @@ pub(crate) fn check_send(
             {
                 return Err(differs(details::DESTINATION));
             }
-            if !["", "spot"].contains(&send.source_dex.as_str()) {
+            if !source_dexes(dex)?.contains(&send.source_dex.as_str()) {
                 return Err(differs(details::SOURCE_DEX));
             }
             if !["", "spot"].contains(&send.destination_dex.as_str()) {
@@ -142,7 +179,7 @@ pub(crate) fn check_send(
 
 /// When a withdrawal or send was signed, from each venue's own unit: what a stored signature is
 /// checked again at before it is submitted again.
-pub(crate) fn signed_at(raw: &Value) -> Result<DateTime<Utc>, VerificationError> {
+pub fn signed_at(raw: &Value) -> Result<DateTime<Utc>, VerificationError> {
     let message = &raw["message"];
     let integer = |name: &str| {
         let value = &message[name];
@@ -156,6 +193,7 @@ pub(crate) fn signed_at(raw: &Value) -> Result<DateTime<Utc>, VerificationError>
             .and_then(aster::parse_transfer)
             .map(|transfer| transfer.nonce / 1_000_000),
         Some("Withdraw") => integer("ts"),
+        Some("Action") => integer("nonce").map(|micros| micros / 1_000_000),
         _ => None,
     };
     seconds
@@ -163,9 +201,27 @@ pub(crate) fn signed_at(raw: &Value) -> Result<DateTime<Utc>, VerificationError>
         .ok_or(differs(details::TYPED_DATA))
 }
 
+/// What a withdrawal on `venue` moves out of the account for its amount to arrive, as the
+/// TypeScript SDK's `withdrawalCost` reads it: on Hyperliquid and Polymarket the signed amount,
+/// on Aster the signed amount less Aster's fee (what arrives on BSC).
+pub fn withdrawal_cost(raw: &Value, venue: &VenueId) -> Result<Amount, VerificationError> {
+    if *venue != VenueId::Aster {
+        return margin_withdrawal_cost(raw, venue);
+    }
+    let parsed = eip712::parse_in::<aster::Withdrawal>(raw, &aster::withdrawal_domain())?;
+    let decimals = deployments::ASTER.decimals;
+    let amount = deployments::decimal_units(&parsed.message.amount, decimals);
+    let fee = deployments::decimal_units(&parsed.message.fee, decimals);
+    let arrives = amount.zip(fee).and_then(|(amount, fee)| amount.checked_sub(fee));
+    arrives.map(Amount::new).ok_or(differs(details::AMOUNT))
+}
+
 /// What a margin withdrawal of `venue` moves out of the account: Hyperliquid and Polymarket move
 /// exactly the signed amount; any other venue is refused.
-pub(crate) fn withdrawal_cost(raw: &Value, venue: &VenueId) -> Result<Amount, VerificationError> {
+pub(crate) fn margin_withdrawal_cost(
+    raw: &Value,
+    venue: &VenueId,
+) -> Result<Amount, VerificationError> {
     let units = match venue {
         VenueId::Hyperliquid => {
             let parsed = eip712::parse::<SendAsset>(raw)?;
@@ -176,6 +232,53 @@ pub(crate) fn withdrawal_cost(raw: &Value, venue: &VenueId) -> Result<Amount, Ve
         _ => return Err(unsupported(details::VENUE)),
     };
     Ok(Amount::new(units))
+}
+
+/// Aster's withdrawal to `signer`'s own address on BSC of `amount` after its fee: an `Action`
+/// in Aster's withdrawal domain, USDT from Aster's mainnet, its fee 2 USDT at most, its nonce
+/// within a minute of `at`.
+fn check_aster_withdrawal(
+    raw: &Value,
+    signer: Address,
+    destination: Address,
+    amount: U256,
+    at: DateTime<Utc>,
+) -> Result<Verified, VerificationError> {
+    let domain = aster::withdrawal_domain();
+    let parsed = eip712::parse_in::<aster::Withdrawal>(raw, &domain)?;
+    let withdrawal = &parsed.message;
+    let decimals = deployments::ASTER.decimals;
+    let fee = deployments::decimal_units(&withdrawal.fee, decimals);
+    let sent = deployments::decimal_units(&withdrawal.amount, decimals);
+    let max_fee = U256::from(ASTER_MAX_FEE_UNITS) * deployments::ASTER.step();
+    differs_unless([
+        (destination == signer && withdrawal.destination == signer, details::DESTINATION),
+        (withdrawal.kind == "Withdraw", details::TYPE),
+        (withdrawal.destination_chain == "BSC", details::DESTINATION_CHAIN),
+        (withdrawal.token == aster::TOKEN, details::TOKEN),
+        (withdrawal.aster_chain == "Mainnet", details::ASTER_CHAIN),
+        (fee.is_some_and(|fee| fee <= max_fee), details::FEE),
+        (sent.is_some() && sent == fee.and_then(|fee| amount.checked_add(fee)), details::AMOUNT),
+    ])?;
+    let nonce = u64::try_from(withdrawal.nonce).map_err(|_| stale(details::NONCE))?;
+    if !aster::nonce_near_micros(nonce, i128::from(at.timestamp_micros()), SKEW_SECONDS) {
+        return Err(stale(details::NONCE));
+    }
+    let not_after = signed(nonce / 1_000_000).saturating_add(SKEW_SECONDS);
+    Verified::typed(withdrawal.typed_data(), parsed.digest, signer, Some(not_after))
+}
+
+/// The most Aster charges for a withdrawal, in millionths of USDT: 2 USDT.
+const ASTER_MAX_FEE_UNITS: u32 = 2_000_000;
+
+/// The `sourceDex` a Hyperliquid transfer must sign: trade.xyz when asked, else the account
+/// mode's perps or spot. Another dex is refused.
+fn source_dexes(dex: Option<&Dex>) -> Result<&'static [&'static str], VerificationError> {
+    match dex {
+        None => Ok(&["", "spot"]),
+        Some(Dex::Xyz) => Ok(&["xyz"]),
+        Some(Dex::Unknown(_)) => Err(unsupported(details::SOURCE_DEX)),
+    }
 }
 
 fn positive(amount: Amount) -> Result<U256, VerificationError> {

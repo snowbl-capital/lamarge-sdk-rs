@@ -49,7 +49,7 @@ pub(crate) fn msgpack(name: &str, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 /// An operation's `data`: keccak256 of its `MessagePack`, over the exact strings sent.
-pub(crate) fn op_hash(name: &str, args: &[&str]) -> Option<B256> {
+pub fn op_hash(name: &str, args: &[&str]) -> Option<B256> {
     msgpack(name, args).map(keccak256)
 }
 

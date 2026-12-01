@@ -33,23 +33,31 @@ pub(super) const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 
 /// The caller's capital addition a maker preparation is checked against.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CapitalRequest {
-    pub(crate) venue: VenueId,
+pub struct CapitalRequest {
+    /// The pool's venue.
+    pub venue: VenueId,
     /// Capital to add, in `venue` base units.
-    pub(crate) amount: Amount,
-    pub(crate) client_request_id: ClientId,
-    pub(crate) funding_source: FundingSource,
+    pub amount: Amount,
+    /// The request's own id.
+    pub client_request_id: ClientId,
+    /// Where the capital comes from.
+    pub funding_source: FundingSource,
 }
 
 /// Who a maker preparation may name: the linked owner, the delegated identity and its quote
 /// signer, the deployment's operator, and the identity's existing pool on the venue, if any.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct MakerAuthority<'a> {
-    pub(crate) owner: Address,
-    pub(crate) quote_signer: Address,
-    pub(crate) quote_identity_id: QuoteIdentityId,
-    pub(crate) operator: Address,
-    pub(crate) existing: Option<&'a Order>,
+pub struct MakerAuthority<'a> {
+    /// The linked owner, who funds.
+    pub owner: Address,
+    /// The delegated identity's quote signer.
+    pub quote_signer: Address,
+    /// The delegated identity.
+    pub quote_identity_id: QuoteIdentityId,
+    /// The deployment's operator.
+    pub operator: Address,
+    /// The identity's pool on the venue, as last read, if any.
+    pub existing: Option<&'a Order>,
 }
 
 /// Checks a maker preparation (`POST /v1/maker/prepare`) for a delegated quote identity at `now`
@@ -57,7 +65,7 @@ pub(crate) struct MakerAuthority<'a> {
 /// deposit only the part the pool's available balance does not cover, from the asked source, and
 /// for venue funding one margin move of that deposit. A delegated identity's quotes are never
 /// re-signed here, so any `quote_set` request is refused.
-pub(crate) fn check_maker_intent(
+pub fn check_maker_intent(
     prepared: &MakerPreparation,
     request: &CapitalRequest,
     authority: &MakerAuthority<'_>,
@@ -208,10 +216,18 @@ fn check_margin_move(
     if item.signer != owner {
         return Err(differs(details::MARGIN_MOVE_SIGNER));
     }
-    if withdrawal::withdrawal_cost(&item.typed_data, venue)?.get() != moved {
+    if withdrawal::margin_withdrawal_cost(&item.typed_data, venue)?.get() != moved {
         return Err(differs(details::MARGIN_MOVE_AMOUNT));
     }
-    withdrawal::check_withdrawal(&item.typed_data, venue, owner, owner, Amount::new(moved), now)
+    withdrawal::check_margin_withdrawal(
+        &item.typed_data,
+        venue,
+        owner,
+        owner,
+        Amount::new(moved),
+        now,
+        None,
+    )
 }
 
 /// The owner's funding of `order` with all the capital asked, `deposit`, the identity's quote
@@ -249,20 +265,24 @@ fn check_fund(
 
 /// The terms of one quote, as the maker set them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QuoteTerms {
+pub struct QuoteTerms {
     /// The venue the taker pays on.
-    pub(crate) venue: VenueId,
-    pub(crate) recipient: Address,
-    pub(crate) supply: U256,
-    pub(crate) receive: U256,
-    pub(crate) min_fill: U256,
+    pub venue: VenueId,
+    /// Who the taker pays on `venue`.
+    pub recipient: Address,
+    /// What the pool supplies at most, in its venue's base units.
+    pub supply: U256,
+    /// What the pool receives for all its supply, in `venue` base units.
+    pub receive: U256,
+    /// The smallest fill, in the pool's venue base units.
+    pub min_fill: U256,
 }
 
 /// Checks a quote set to sign for `pool` (its id, venue, owner and quote signer): exactly the
 /// `requested` quotes, in order (each position is the index a fill names), at `sequence`,
 /// settling by `expires_at`, in the pool's pinned signing domain; signable before `valid_until`,
 /// its last admission time (Unix seconds).
-pub(crate) fn check_signed_quote(
+pub fn check_signed_quote(
     item: &ToSign,
     pool: &Order,
     requested: &[QuoteTerms],
@@ -318,7 +338,7 @@ pub(crate) fn check_signed_quote(
 /// Checks a close (`POST /v1/closes`) of orders among `ids` by `master` at `now`: one
 /// `CloseOrders` in the HyperEVM escrow's domain (LaMarge's operator authorization), by and for
 /// the master, of distinct asked orders, within the hour.
-pub(crate) fn check_close_orders(
+pub fn check_close_orders(
     items: &[ToSign],
     ids: &[OrderId],
     master: Address,

@@ -19,7 +19,7 @@ const LIFETIME: Duration = Duration::seconds(600);
 /// at `now`: the exact EIP-4361 text the server writes, its nonce and expiry, issued no later
 /// than two minutes ahead, not expired more than two minutes ago, valid ten minutes at most.
 /// Returns the text to sign with `personal_sign`, signable until two minutes after expiry.
-pub(crate) fn check_login_challenge(
+pub fn check_login_challenge(
     message: &str,
     nonce: &str,
     expires_at: DateTime<Utc>,

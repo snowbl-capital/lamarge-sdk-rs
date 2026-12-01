@@ -4,6 +4,32 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
+### Added
+
+- Direct deposits, as the TypeScript SDK's `directTransfer`: `DirectRequest::deposit` from a wallet into its own chain's escrow venue (Hyperliquid, Polymarket, GMX), the venue's token whole or, into Polymarket, Polygon's native USDC converted to at least its `conversion_minimum` of pUSD; `Session::direct_transfer(&request, sender)` runs it, or a `DirectRequest::gmx_withdrawal`, journalled under the TypeScript SDK's record names (`direct:{id}:request`, `:identity`, `:sent`, `:approval`) in this crate's record format. It checks the operation against the request and the pins, the venue's `direct_deposit` (or `direct_withdrawal`) capability and Polygon's conversion, reads the funds fresh, sends an `approve` only when the allowance is short, then the deposit or `transferOut` rebuilt from the terms, fenced first and never asked again while its outcome is unknown. A deposit the sender did not send is asked again under its same nonce; a GMX withdrawal never. `DirectOutcome::Waiting(DirectWait)` says what it waits for.
+- `flows::inspect_direct_transaction`, as `inspectDirectTransaction`: an isolated signer accepts only an `approve` of a pinned escrow, an escrow deposit crediting the request's recipient, Polygon's conversion or GMX's `transferOut`, and reads its terms (`DirectInspection`). `check_direct_amounts`, `conversion_minimum`, `check_conversion_capability`, `POLYGON_USDC` and `POLYGON_FUNDING_CONVERTER` are public.
+- `lamarge::protocol`: the protocol's pins and checks are public, named as the TypeScript SDK's `@lamarge/sdk/protocol` names them, in snake case, with the behaviour the flows already had. Pins: `CHAINS`, `ESCROW`, `ESCROW_DEPLOYMENTS`, `VENUE_DOMAINS`, `ENVIRONMENT_SLOTS`, `RELAY`, `RELAY_WALLETS`, `VENUE_DEPOSITS`, `ACCOUNT_MINIMUMS`, the fee tags and `MAX_FEE_BPS`, Lighter's and Aster's constants, the protocol's windows. Checks: escrow typed data, permits, registry, deadlines and signing domains (`check_escrow_typed`, `is_pinned_escrow`, `check_permit`, `check_registry`, `check_deadline`, `require_signing_domains`); sends and withdrawals (`check_send`, `check_withdrawal`, `check_transfer`, `signed_at`, `withdrawal_cost`); takes (`check_take_intent`, `check_lighter_take_intent`, `check_aster_take_intent`, `check_minimum_received`, `signable_until`, `take_payment_kind`, `check_route_intent`); Relay (`check_bridge_order`, `check_bridge_nonce`, `bridge_expectation`, `bridge_authorization`, `bridge_send_asset`, `bridge_transactions`, `relay_order_id`, `destination_calls`); Aster (`check_aster_request`, `check_aster_approval`, `aster_transfer`, `check_aster_transfer`, `aster_request`, `aster_amount`, `aster_client_id`); Lighter (`transfer_message`, `registration_message`, `fill_memo`); consents (`check_login_challenge`, `check_link_challenge`, `check_setup_kind`, `check_funding_plan`); maker (`check_maker_intent`, `check_prepared_quote`, `check_signed_quote`, `check_close_orders`, `check_prepared_lines`). A check returns the `Verified` payload to sign (`typed_data`, `message`, `digest`, `signer`, `not_after`) or the `VerificationError` it refused with.
+- `protocol::check_withdrawal` and `protocol::withdrawal_cost` are the TypeScript SDK's `checkWithdrawal` and `withdrawalCost`: they also accept Aster's withdrawal (`Action`) to the signer's own address on BSC, its fee at most 2 USDT, and `signed_at` reads its nonce. The flows keep their own stricter check: `Session::withdraw`, transfers and maker capital still refuse an Aster withdrawal and sign nothing new.
+- `Client::lighter_account_owner`: the owner Lighter's public API reports for an account.
+- `alloy_dyn_abi` and `alloy_sol_types` are re-exported, as the protocol's payloads and domains are their types: their major version is part of this crate's API.
+- `model::QuoteLineDraft` and `model::QuoteLinesPreparation` are public (`#[non_exhaustive]`), as `check_prepared_quote` and `check_prepared_lines` take them; the host's chain reads go through `ChainReader`, `ChainCall` and `BlockTag`.
+- What the TypeScript SDK did alone:
+  - `attestation`: `verify_attestation` checks LaMarge's attestation of a request about to be signed (a take's terms, or a setup step) against `ATTESTERS`, its digest computed here (`request_digest`, `SignRequest`), refused from the take's `payBy` on.
+  - `protocol::check_escrow_proof_typed` checks a signed quote set, funding or payment against `ESCROW_PROOF_DEPLOYMENTS`, the active proxies and `RETIRED_V5_DEPLOYMENTS`, each a `ProofDeployment` (its environment `None` once retired), not `EscrowDeployment`, which lists only the active proxies new signatures go to.
+  - `protocol::{check_escrow_withdrawal, check_payment_refund, can_refund_payment, check_refund_locks}` with `EscrowLock`, `EscrowWithdrawalPreparation` and `PaymentRefundPreparation`, as `@lamarge/sdk/protocol`'s consents. `Session::refund_payment` gives a taker's payment back early for a fill its maker abandoned inside its venue, once the host's `ChainReader` read the lock from the escrow the consent names (`flows::check_escrow_locks`).
+  - `WithdrawalRequest::dex(Dex::Xyz)`: a standard Hyperliquid account's trade.xyz balance pays a withdrawal or send; the signed `sourceDex` must be `xyz`, and is never `xyz` otherwise. `protocol::check_withdrawal`, `check_send` and `check_transfer` take the same `dex: Option<&Dex>` last, as the TypeScript SDK's: `check_withdrawal` covers trade.xyz and Aster's withdrawal, and refuses a dex anywhere but on Hyperliquid.
+  - `protocol::{transfer_hash, hash_to_fp5, read_transfer_tx_info}`, checked against Lighter's vectors. `protocol::LighterTransfer` is the whole transfer as its API key signs it (with `expired_at`), as the TypeScript SDK's; `protocol::transfer_message` takes it.
+  - `funds`: `fresh`/`FRESH_MS`, `prefunded`, `sweepable` and `withdrawal_budget` of a balance row.
+  - Maker deliveries inside a venue: `delivery::VenueDeliverer` (a venue's transfers implement `delivery::DeliveryVenue`, their persisted records `delivery::DeliveryRecord`, not to be confused with `protocol::Delivery`, a take's) with `aster::AsterDeliverer` and `lighter::LighterDeliverer`, their deliveries journalled before they are sent and never signed again for the same fill. Lighter's API key stays with the host (`LighterSigner`); venue requests go through the host's `HttpExchange`. `Fills::accept` and `Fills::deliver` report to LaMarge, `delivery::FillSource` for a `Quoter` or the host's feed.
+
+### Changed
+
+- An address the checks read from a payload (typed data, an Aster request, an attestation's terms, a delivery's recipient) in mixed case must carry its EIP-55 checksum, stricter than the TypeScript SDK's protocol checks; all lowercase or all uppercase is still read. It applies to what LaMarge's server, Lighter (`l1_address`) and Relay (order fields) answer, each of which writes lowercase or checksummed addresses.
+- A move's GMX withdrawal runs on the direct flow `Session::direct_transfer` runs, under the same journal records and transaction id: a move journalled by 0.5.1 resumes.
+- `verify_attestation` refuses typed data whose declared `EIP712Domain` is not the type its `domain` gives, field for field: a wallet hashes the declared one.
+
 ## [0.5.1] - 2026-11-29
 
 ### Fixed
@@ -66,7 +92,8 @@ All notable changes to this crate are documented here. The format is based on [K
 - Features `aws-lc-rs` (default) and `ring` select the rustls provider.
 - `ClientBuilder::lighter_reads`: the SDK's reads of Lighter's public API go through the caller's `LighterReads`, from its address and within its rate budget.
 
-[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.6.0
 [0.5.1]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.5.1
 [0.5.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.5.0
 [0.4.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.4.0

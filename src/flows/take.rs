@@ -25,7 +25,7 @@ use crate::{
             Delivery, TakeIntent, TakeReads, aster_nonce, at_once_cutoff, check_take,
             lighter_accounts,
         },
-        withdrawal::check_withdrawal,
+        withdrawal::check_margin_withdrawal,
     },
     transport::{Call, ops},
     types::{Amount, Bps, ClientId, MaxParts, SignatureBytes, TakeId, TransferId, VenueId},
@@ -460,13 +460,14 @@ async fn sign(
             }
             in_time(&prepared, session.transport().now())?;
             let payer = intent.payer;
-            let verified = check_withdrawal(
+            let verified = check_margin_withdrawal(
                 withdrawal.typed_data,
                 &intent.from,
                 payer,
                 payer,
                 withdrawal.amount,
                 session.transport().now(),
+                None,
             )?;
             let signature = session.sign(&verified).await?;
             // The wallet may have held the withdrawal open: the take must still be signable.

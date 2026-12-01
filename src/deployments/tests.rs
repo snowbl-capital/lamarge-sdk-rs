@@ -89,11 +89,33 @@ fn tables_equal_the_typescript_pins() {
         u64::from(crate::protocol::lighter::COLLATERAL_ROUTE),
         number("lighter_collateral_route")
     );
+    assert_eq!(u64::from(crate::protocol::fees::MAX_FEE_BPS), number("max_fee_bps"));
     let tags = constants["fee_tags"].as_object().unwrap();
     for (name, tag) in crate::protocol::fees::TAGS_FOR_PINS {
         let pinned = tags[name].as_str().unwrap();
         assert_eq!(format!("0x{}", alloy_primitives::hex::encode(tag)), pinned, "{name}");
     }
+}
+
+#[test]
+fn public_tables_name_each_venue_and_environment_once() {
+    assert_eq!(CHAINS.len(), 5);
+    for (venue, pinned) in &CHAINS {
+        assert_eq!(chain(venue), Some(pinned), "{venue}");
+        assert_eq!(CHAINS.iter().filter(|(other, _)| other == venue).count(), 1, "{venue}");
+    }
+    for (environment, pinned) in ENVIRONMENT_SLOTS {
+        assert_eq!(slots(environment), pinned, "{environment}");
+    }
+    assert_ne!(ENVIRONMENT_SLOTS[0].0, ENVIRONMENT_SLOTS[1].0);
+    for domain in &VENUE_DOMAINS {
+        assert_eq!(chain(&domain.venue).unwrap().id, domain.chain_id);
+        assert!(is_venue_settled(&domain.venue));
+    }
+    assert_eq!(escrow(999, EscrowEnvironment::Production), Some(ESCROW));
+    assert_eq!(escrow(137, EscrowEnvironment::Production), Some(ESCROW));
+    assert_eq!(venue_step(&VenueId::Aster), Some(ASTER.step()));
+    assert_eq!(venue_step(&venue("orderly")), None);
 }
 
 #[test]

@@ -12,13 +12,12 @@ use tracing::Instrument as _;
 use self::{
     bridging::{BridgePart, Placed},
     budget::{Amend, Part, Source},
-    direct::Withdrawn,
 };
 use super::{
-    PendingReason, Recipient, RouteLeg, RouteOutcome, RouteRequest, TradeTerms, TransferOutcome,
-    TransferRequest,
+    DirectOutcome, DirectWait, PendingReason, Recipient, RouteLeg, RouteOutcome, RouteRequest,
+    TradeTerms, TransferOutcome, TransferRequest,
     conversion::ConversionTerms,
-    records,
+    direct, records,
     transfer::{TransferOut, transfer_out_key, unsigned_reservation},
 };
 use crate::{
@@ -38,7 +37,6 @@ use crate::{
 
 mod bridging;
 mod budget;
-mod direct;
 
 /// How many bridges a leg tries in turn, each after one that ended with nothing debited.
 const BRIDGE_ATTEMPTS: u32 = 4;
@@ -821,12 +819,13 @@ impl MoveRun<'_> {
             DirectRequest::gmx_withdrawal(id, self.terms().payer, token, Amount::new(amount))
                 .move_id(move_id);
         Ok(match direct::run(self.session, &request, self.sender).await? {
-            Withdrawn::Operation(operation) => match operation.state {
+            DirectOutcome::Operation(operation) => match operation.state {
                 DirectState::Confirmed => Moved::Credited,
                 DirectState::Failed | DirectState::Expired => Moved::Refused,
                 _ => Moved::Waiting(None),
             },
-            Withdrawn::Waiting(wait) => Moved::Waiting(Some(wait)),
+            DirectOutcome::Waiting(DirectWait::NotSent) => Moved::Waiting(Some(MoveWait::NotSent)),
+            DirectOutcome::Waiting(_) => Moved::Waiting(Some(MoveWait::Withdrawal)),
         })
     }
 

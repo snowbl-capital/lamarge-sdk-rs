@@ -11,6 +11,7 @@ use alloy_primitives::{Address, U256};
 use self::details::{differs, stale};
 use crate::error::VerificationError;
 
+pub(crate) mod consents;
 pub(crate) mod deployment;
 pub(crate) mod details;
 pub(crate) mod escrow;
@@ -23,7 +24,7 @@ pub(crate) mod withdrawal;
 
 /// Owners of Lighter accounts by index, as Lighter's public API answered (never LaMarge's record
 /// of a link): an account whose owner a check needs and does not find here is refused.
-pub(crate) type LighterOwners = BTreeMap<u64, Address>;
+pub type LighterOwners = BTreeMap<u64, Address>;
 
 /// The most a signing time may differ from the clock, in seconds.
 const SKEW_SECONDS: i64 = 60;
@@ -50,7 +51,7 @@ fn sum(
 
 /// Whether `deadline` (Unix seconds) is after `now` and at most `seconds` (plus a 30 s clock
 /// margin) ahead of it.
-fn deadline_within(deadline: U256, now: i64, seconds: i64) -> bool {
+pub(crate) fn deadline_within(deadline: U256, now: i64, seconds: i64) -> bool {
     u64::try_from(deadline).is_ok_and(|deadline| {
         let deadline = signed(deadline);
         deadline > now && deadline <= now.saturating_add(seconds + 30)

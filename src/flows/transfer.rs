@@ -33,7 +33,7 @@ use crate::{
                 PlanTerms, check_funding_plan, check_wallet_capability, check_wallet_funding,
             },
             take::{TakeIntent, at_once_cutoff, signable_until},
-            withdrawal::{check_withdrawal, signed_at},
+            withdrawal::{check_margin_withdrawal, signed_at},
         },
         gmx,
     },
@@ -47,7 +47,7 @@ use crate::{
 /// How long a prepared, unsigned withdrawal may wait before its transfer is replaced.
 const STALE_PREPARATION_SECONDS: i64 = 45;
 /// How long a balance read stays fresh.
-pub(super) const FRESH_SECONDS: i64 = 120;
+pub(super) const FRESH_SECONDS: i64 = crate::funds::FRESH_MS / 1000;
 
 /// A transfer: `terms` traded by one take, funded first when the paying address lacks the
 /// funds. `id` names the transfer only: its takes are named by the server, also after a
@@ -840,7 +840,15 @@ impl Run<'_> {
         balances: Option<&[Balance]>,
     ) -> Step<Option<Vec<Fill>>> {
         let payer = self.payer();
-        check_withdrawal(typed_data, &self.intent.from, payer, payer, amount, self.now())?;
+        check_margin_withdrawal(
+            typed_data,
+            &self.intent.from,
+            payer,
+            payer,
+            amount,
+            self.now(),
+            None,
+        )?;
         let call = Call::new(&ops::POST_TAKE).json(&self.take_input())?;
         let prepared = match self.session.transport().send(call, self.session.auth()).await {
             Ok(prepared) => prepared,
@@ -890,7 +898,7 @@ impl Run<'_> {
                 return Err(differs(details::AMOUNT).into());
             }
             let at = signed_at(&saved.typed_data)?;
-            check_withdrawal(&saved.typed_data, from, payer, payer, saved.amount, at)?;
+            check_margin_withdrawal(&saved.typed_data, from, payer, payer, saved.amount, at, None)?;
             tracing::info!("submitting the saved withdrawal");
             saved
         } else {
@@ -898,7 +906,8 @@ impl Run<'_> {
                 Some(preparation) => preparation.typed_data.clone(),
                 None => self.prepare_withdrawal(amount).await?,
             };
-            let verified = check_withdrawal(&typed_data, from, payer, payer, amount, self.now())?;
+            let verified =
+                check_margin_withdrawal(&typed_data, from, payer, payer, amount, self.now(), None)?;
             let signature = self.session.sign(&verified).await?;
             let record = WithdrawalRecord { amount, typed_data, signature };
             records::save(journal, key, &record, false).await?;
@@ -1010,7 +1019,8 @@ impl Run<'_> {
             return Ok(false);
         }
         let payer = self.payer();
-        Ok(check_withdrawal(typed_data, &self.intent.from, payer, payer, amount, now).is_ok())
+        Ok(check_margin_withdrawal(typed_data, &self.intent.from, payer, payer, amount, now, None)
+            .is_ok())
     }
 
     async fn read_take(&self, id: TakeId) -> Result<Recovered> {
@@ -1352,20 +1362,13 @@ fn covers(funds: Option<&Funds>, amount: Amount) -> Result<()> {
 /// What a take pays without moving margin, from a recent, successful escrow-chain read: the
 /// linked address's balance and its escrow available balance. `None` when unknown.
 pub(super) fn prefunded(row: &Balance, now: DateTime<Utc>) -> Option<U256> {
-    let read_at = row.chain_read_at?;
-    if row.chain_error.is_some() || (now - read_at).num_seconds() >= FRESH_SECONDS {
-        return None;
-    }
-    let escrow = row.escrow_balance.unwrap_or(Amount::ZERO).get();
-    row.chain_balance?.get().checked_add(escrow)
+    crate::funds::prefunded(row, now).map(Amount::get)
 }
 
 /// What the deposit address holds that the relayer sweeps without a withdrawal: at least one
 /// whole unit of the venue's token, dust otherwise.
 fn sweepable(row: &Balance) -> U256 {
-    let held = row.deposit_balance.unwrap_or(Amount::ZERO).get();
-    let minimum = row.venue.decimals().map(|decimals| U256::from(10u8).pow(U256::from(decimals)));
-    if minimum.is_some_and(|minimum| held >= minimum) { held } else { U256::ZERO }
+    crate::funds::sweepable(row).get()
 }
 
 /// The refusal a funding plan error stands for, as the API would have answered it.

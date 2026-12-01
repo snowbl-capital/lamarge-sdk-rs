@@ -8,7 +8,10 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
-use alloy_dyn_abi::{DynSolValue, TypedData};
+use alloy_dyn_abi::{
+    DynSolValue, TypedData,
+    eip712::{PropertyDef, Resolver, TypeDef},
+};
 use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::{Eip712Domain, SolStruct, SolValue};
 use serde::{Deserialize, Serialize};
@@ -343,9 +346,17 @@ fn hex_of_length(text: &str, bytes: usize) -> bool {
     })
 }
 
-/// An address written as `0x` and 40 hexadecimal digits, in any case (no checksum required).
+/// An address written as `0x` and 40 hexadecimal digits: all lowercase, all uppercase, or mixed
+/// case with a valid EIP-55 checksum.
 pub(crate) fn address_text(text: &str) -> Option<Address> {
-    if hex_of_length(text, 20) { text.parse().ok() } else { None }
+    if !hex_of_length(text, 20) {
+        return None;
+    }
+    let address: Address = text.parse().ok()?;
+    let digits = &text[2..];
+    let mixed = digits.bytes().any(|b| b.is_ascii_lowercase())
+        && digits.bytes().any(|b| b.is_ascii_uppercase());
+    (!mixed || address.to_checksum(None) == text).then_some(address)
 }
 
 /// A JSON integer or a decimal string of digits, as the server writes integers.
@@ -379,14 +390,38 @@ pub(crate) fn domain(
 
 /// The escrow's domain (`LaMarge`, version 1) on `chain_id`: a pinned escrow, or a venue's
 /// signing domain.
-pub(crate) fn lamarge_domain(chain_id: u64, contract: Address) -> Eip712Domain {
+pub fn lamarge_domain(chain_id: u64, contract: Address) -> Eip712Domain {
     domain("LaMarge", "1", chain_id, Some(contract))
 }
 
 /// The permit domain of `chain`'s token, if it has one.
-pub(crate) fn permit_domain(chain: &deployments::Chain) -> Option<Eip712Domain> {
+pub fn permit_domain(chain: &deployments::Chain) -> Option<Eip712Domain> {
     let permit = chain.permit?;
     Some(domain(permit.name, permit.version, chain.id, Some(chain.token)))
+}
+
+/// `encodeType` of a struct `sol!` cannot name (its type or field names are no Rust identifiers):
+/// `primary(type name,…)`.
+pub(crate) fn custom_encode_type(primary: &str, fields: &[(&str, &str)]) -> Cow<'static, str> {
+    let fields: Vec<String> = fields.iter().map(|(name, kind)| format!("{kind} {name}")).collect();
+    Cow::Owned(format!("{primary}({})", fields.join(",")))
+}
+
+/// The payload a signer is given for such a struct: `message`, of `fields`, under the pinned
+/// `domain`, which names a contract.
+pub(crate) fn custom_typed(
+    domain: Eip712Domain,
+    primary: &str,
+    fields: &[(&str, &str)],
+    message: Value,
+) -> TypedData {
+    let mut resolver = Resolver::default();
+    let props = |fields: &[(&str, &str)]| {
+        fields.iter().map(|(name, kind)| PropertyDef::new_unchecked(*kind, *name)).collect()
+    };
+    resolver.ingest(TypeDef::new_unchecked("EIP712Domain".to_owned(), props(&domain_types(true))));
+    resolver.ingest(TypeDef::new_unchecked(primary.to_owned(), props(fields)));
+    TypedData { domain, resolver, primary_type: primary.to_owned(), message }
 }
 
 /// The payload a signer is given: `message` under the pinned `domain`.

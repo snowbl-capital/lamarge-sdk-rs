@@ -1,6 +1,8 @@
-//! Direct operations: a GMX withdrawal its owner sends itself, recorded and followed by LaMarge,
-//! which relays nothing there. [`Session::move_funds_with`](crate::Session::move_funds_with)
-//! runs one for a move from GMX.
+//! Direct operations its owner sends itself, recorded and followed by LaMarge, which relays
+//! nothing there: a deposit from a wallet into its own chain's escrow venue, or a GMX withdrawal.
+//! [`Session::direct_transfer`](crate::Session::direct_transfer) runs one;
+//! [`Session::move_funds_with`](crate::Session::move_funds_with) runs a GMX withdrawal for a move
+//! from GMX.
 
 use alloy_primitives::{Address, B256};
 use serde::{Deserialize, Serialize};
@@ -8,7 +10,8 @@ use uuid::Uuid;
 
 use super::Directs;
 use crate::{
-    Result,
+    Error, Result, deployments,
+    flows::check_direct_amounts,
     model::{BridgeFunding, DirectKind, DirectOperation},
     transport::{Call, ops},
     types::{Amount, ClientId, MoveId, VenueId},
@@ -33,6 +36,66 @@ pub struct DirectRequest {
 }
 
 impl DirectRequest {
+    /// `amount` of `token` from `owner`'s wallet into `recipient`'s account on escrow venue
+    /// `venue` (Hyperliquid, Polymarket, GMX), crediting at least `min_out`: the venue's own
+    /// token whole (`min_out == amount`), or on Polymarket Polygon's native USDC, at least one
+    /// cent, converted by the escrow into at least its
+    /// [`conversion_minimum`](crate::flows::conversion_minimum) of pUSD.
+    ///
+    /// The venue must advertise direct deposits (`EscrowChain::direct_deposit`), checked when the
+    /// deposit runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] for a venue settled inside itself or unknown, or amounts
+    /// [`check_direct_amounts`] refuses.
+    pub fn deposit(
+        id: ClientId,
+        venue: VenueId,
+        owner: Address,
+        recipient: Address,
+        token: Address,
+        amount: Amount,
+        min_out: Amount,
+    ) -> Result<Self> {
+        let request = Self {
+            move_id: None,
+            client_operation_id: id,
+            venue,
+            kind: DirectKind::Deposit,
+            owner,
+            recipient,
+            token,
+            amount,
+            min_out,
+        };
+        request.validate()?;
+        Ok(request)
+    }
+
+    /// The checks [`Self::deposit`] makes, also for a request read back from storage: a deposit
+    /// into an escrow venue, or GMX's withdrawal to its owner, with amounts
+    /// [`check_direct_amounts`] takes.
+    pub(crate) fn validate(&self) -> Result<()> {
+        let escrow_venue = deployments::chain(&self.venue).is_some()
+            && !deployments::is_venue_settled(&self.venue);
+        let deposit = match self.kind {
+            DirectKind::Deposit if escrow_venue => true,
+            DirectKind::Withdrawal
+                if self.venue == VenueId::Gmx && self.recipient == self.owner =>
+            {
+                false
+            }
+            _ => {
+                let message = "a direct deposit into an escrow venue, or a GMX withdrawal";
+                return Err(Error::InvalidRequest(message.into()));
+            }
+        };
+        check_direct_amounts(&self.venue, self.token, self.amount, self.min_out, deposit).map_err(
+            |error| Error::InvalidRequest(format!("direct operation terms: {error}").into()),
+        )
+    }
+
     /// `amount` of GMX's settlement token (Arbitrum USDC), out of `owner`'s GMX Account to
     /// `owner`'s own address on Arbitrum.
     pub fn gmx_withdrawal(id: ClientId, owner: Address, token: Address, amount: Amount) -> Self {

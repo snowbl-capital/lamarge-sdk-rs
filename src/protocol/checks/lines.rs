@@ -22,27 +22,32 @@ use crate::{
 
 /// The caller's lines a preparation is checked against.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LinesRequest<'a> {
-    pub(crate) lines: &'a [QuoteLine],
+pub struct LinesRequest<'a> {
+    /// The lines to publish.
+    pub lines: &'a [QuoteLine],
     /// The last admission time, Unix seconds.
-    pub(crate) valid_until: u64,
+    pub valid_until: u64,
     /// The published lines' revision the publication replaces.
-    pub(crate) expected_revision: Revision,
+    pub expected_revision: Revision,
 }
 
 /// The quote identity publishing, its quote signer, its pools as last read, and the maker's
 /// payment recipient on each venue it buys on.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LinesAuthority<'a> {
-    pub(crate) identity: QuoteIdentityId,
-    pub(crate) quote_signer: Address,
-    pub(crate) pools: &'a [Order],
-    pub(crate) recipients: &'a BTreeMap<VenueId, Address>,
+pub struct LinesAuthority<'a> {
+    /// The quote identity publishing.
+    pub identity: QuoteIdentityId,
+    /// Its quote signer.
+    pub quote_signer: Address,
+    /// Its pools, as last read.
+    pub pools: &'a [Order],
+    /// The maker's payment recipient on each venue it buys on.
+    pub recipients: &'a BTreeMap<VenueId, Address>,
 }
 
 /// What `stock` base units sold on `supply` at `sell` cost on `paying` bought at `buy`, rounded
 /// up for the maker; `None` for an unpinned venue or beyond `2^256 - 1`.
-pub(crate) fn line_receive(
+pub fn line_receive(
     stock: U256,
     sell: Price,
     buy: Price,
@@ -58,7 +63,7 @@ pub(crate) fn line_receive(
 
 /// Whether a pool on `supply` may quote takers paying on `paying`: another venue, and never
 /// between the two venues settled inside themselves.
-pub(crate) fn direct_pair(paying: &VenueId, supply: &VenueId) -> bool {
+pub fn direct_pair(paying: &VenueId, supply: &VenueId) -> bool {
     paying != supply
         && !(deployments::is_venue_settled(paying) && deployments::is_venue_settled(supply))
 }
@@ -69,7 +74,7 @@ pub(crate) fn direct_pair(paying: &VenueId, supply: &VenueId) -> bool {
 /// prices, to the caller's recipients), and only pools without stock are cancelled. Omitting a
 /// receiving venue is allowed; changing a price, stock, minimum or recipient is not. Each payload
 /// is signable until a second before `valid_until`, refused once `now` reaches it.
-pub(crate) fn check_prepared_lines(
+pub fn check_prepared_lines(
     prepared: &QuoteLinesPreparation,
     request: &LinesRequest<'_>,
     authority: &LinesAuthority<'_>,
@@ -179,8 +184,8 @@ fn check_draft(
 
 /// A draft's terms and its one quote set: `quotes` (built from the draft's own quotes, one each)
 /// exactly, `size` as its budget, valid until `valid_until` and settling an hour and a second
-/// later, at a sequence above the pool's last and at most [`maker::MAX_SEQUENCE`].
-fn check_prepared_quote(
+/// later, at a sequence above the pool's last and at most `2^53 - 1`.
+pub fn check_prepared_quote(
     draft: &QuoteLineDraft,
     pool: &Order,
     quotes: &[QuoteTerms],

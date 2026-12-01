@@ -10,23 +10,32 @@ use super::eip712;
 use crate::types::FillId;
 
 /// A taker's transfer moves USDC.
-pub(crate) const USDC_ASSET: u8 = 3;
-/// Between collateral routes.
-pub(crate) const COLLATERAL_ROUTE: u8 = 0;
+pub const USDC_ASSET: u8 = 3;
+/// A taker's transfer moves between collateral routes.
+pub const COLLATERAL_ROUTE: u8 = 0;
 
 /// An internal transfer between Lighter accounts, as its owner message names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Transfer {
+    /// The API key's nonce.
     pub(crate) nonce: u64,
+    /// The paying account's index.
     pub(crate) from: u64,
+    /// The paying account's route ([`COLLATERAL_ROUTE`]).
     pub(crate) from_route: u8,
+    /// The index of the API key sending it.
     pub(crate) api_key: u8,
+    /// The paid account's index.
     pub(crate) to: u64,
+    /// The paid account's route ([`COLLATERAL_ROUTE`]).
     pub(crate) to_route: u8,
+    /// The asset ([`USDC_ASSET`]).
     pub(crate) asset: u8,
     /// USDC base units.
     pub(crate) amount: u64,
+    /// Lighter's fee on top, USDC base units.
     pub(crate) fee: u64,
+    /// The memo ([`fill_memo`] for a take's payment).
     pub(crate) memo: [u8; 32],
 }
 
@@ -55,7 +64,7 @@ pub(crate) fn transfer_message(transfer: &Transfer, chain_id: u64) -> String {
 }
 
 /// The text an owner signs to register API key `api_key` with `public_key` on `account`.
-pub(crate) fn registration_message(
+pub fn registration_message(
     account: u64,
     api_key: u8,
     public_key: &[u8; 40],
@@ -72,7 +81,7 @@ pub(crate) fn registration_message(
 }
 
 /// The memo naming a fill: its id's 16 bytes, then 16 zero bytes.
-pub(crate) fn fill_memo(fill: FillId) -> [u8; 32] {
+pub fn fill_memo(fill: FillId) -> [u8; 32] {
     let mut memo = [0; 32];
     memo[..16].copy_from_slice(fill.as_uuid().as_bytes());
     memo

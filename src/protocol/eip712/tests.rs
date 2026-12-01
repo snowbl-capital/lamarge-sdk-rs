@@ -299,3 +299,16 @@ fn integers_as_numbers_or_decimal_strings_hash_alike() {
     });
     assert_eq!(parse::<FundOffer>(&raw).unwrap(), parse::<FundOffer>(&as_numbers).unwrap());
 }
+
+/// A mixed-case address must carry its EIP-55 checksum, as viem's strict `isAddress` requires.
+#[test]
+fn a_mixed_case_address_needs_its_checksum() {
+    let lower = "0x84026d3beff123aab7dff957574d1362d6f880a5";
+    let checksummed = "0x84026D3BefF123AAb7DFF957574D1362d6F880A5";
+    let upper = "0x84026D3BEFF123AAB7DFF957574D1362D6F880A5";
+    let address = address_text(lower).unwrap();
+    assert_eq!(address.to_checksum(None), checksummed);
+    assert_eq!(address_text(checksummed), Some(address));
+    assert_eq!(address_text(upper), Some(address));
+    assert_eq!(address_text("0x84026d3BefF123AAb7DFF957574D1362d6F880A5"), None);
+}

@@ -2,7 +2,7 @@
 //!
 //! Copied from `sdk-ts/src/protocol/{protocol,deployments}.ts`; `tests/vectors/pins.json`, generated
 //! from the TypeScript objects, must equal these tables (unit test below). A new deployment
-//! changes both SDKs together.
+//! changes both SDKs together. The public items are re-exported by [`crate::protocol`].
 
 use alloy_primitives::{Address, U256, address};
 
@@ -10,24 +10,30 @@ use crate::types::{EscrowEnvironment, VenueId};
 
 /// An EIP-2612 permit domain's name and version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PermitDomain {
-    pub(crate) name: &'static str,
-    pub(crate) version: &'static str,
+#[non_exhaustive]
+pub struct PermitDomain {
+    /// The domain's `name`.
+    pub name: &'static str,
+    /// The domain's `version`.
+    pub version: &'static str,
 }
 
 /// A venue's settlement chain: the escrow chain of an escrow venue, the signing chain of a venue
 /// settled inside itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Chain {
-    pub(crate) id: u64,
+#[non_exhaustive]
+pub struct Chain {
+    /// The chain id (Lighter: its L2 chain id).
+    pub id: u64,
     /// The settlement token (USDC, pUSD, USDT).
-    pub(crate) token: Address,
-    pub(crate) decimals: u8,
+    pub token: Address,
+    /// The token's decimals.
+    pub decimals: u8,
     /// The token's permit domain, if it has one.
-    pub(crate) permit: Option<PermitDomain>,
+    pub permit: Option<PermitDomain>,
     /// What a wallet delivery pays on this chain, of `decimals` too; none on a venue settled
     /// inside itself.
-    pub(crate) wallet_token: Option<Address>,
+    pub wallet_token: Option<Address>,
 }
 
 impl Chain {
@@ -79,6 +85,16 @@ pub(crate) const ASTER: Chain = Chain {
     wallet_token: None,
 };
 
+/// Each venue's pinned chain, token, decimals and permit domain. A venue the API enables but
+/// that is not pinned here is not traded.
+pub const CHAINS: [(VenueId, Chain); 5] = [
+    (VenueId::Hyperliquid, HYPERLIQUID),
+    (VenueId::Polymarket, POLYMARKET),
+    (VenueId::Aster, ASTER),
+    (VenueId::Lighter, LIGHTER),
+    (VenueId::Gmx, GMX),
+];
+
 /// `venue`'s pinned chain; `None` for a venue this SDK does not trade.
 pub(crate) fn chain(venue: &VenueId) -> Option<&'static Chain> {
     match venue {
@@ -92,31 +108,27 @@ pub(crate) fn chain(venue: &VenueId) -> Option<&'static Chain> {
 }
 
 /// Whether `venue` settles inside itself (no escrow): Lighter and Aster.
-pub(crate) fn is_venue_settled(venue: &VenueId) -> bool {
+pub fn is_venue_settled(venue: &VenueId) -> bool {
     matches!(venue, VenueId::Lighter | VenueId::Aster)
 }
 
 /// A reviewed escrow proxy (v5 UUPS), never an implementation or an address the API supplies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Escrow {
-    pub(crate) chain_id: u64,
-    pub(crate) address: Address,
-    pub(crate) environment: EscrowEnvironment,
+#[non_exhaustive]
+pub struct Escrow {
+    /// The escrow's chain.
+    pub chain_id: u64,
+    /// The proxy's address.
+    pub address: Address,
+    /// The environment it serves.
+    pub environment: EscrowEnvironment,
 }
 
 /// The active escrows, one per environment and escrow chain. Retired proxies are not pinned:
 /// nothing new is signed for them.
-pub(crate) const ESCROWS: [Escrow; 6] = [
-    Escrow {
-        chain_id: 999,
-        address: address!("3100b7b49c0f9631c6af25877b5a4e13a47afad6"),
-        environment: EscrowEnvironment::Production,
-    },
-    Escrow {
-        chain_id: 137,
-        address: address!("3100b7b49c0f9631c6af25877b5a4e13a47afad6"),
-        environment: EscrowEnvironment::Production,
-    },
+pub const ESCROWS: [Escrow; 6] = [
+    Escrow { chain_id: 999, address: ESCROW, environment: EscrowEnvironment::Production },
+    Escrow { chain_id: 137, address: ESCROW, environment: EscrowEnvironment::Production },
     Escrow {
         chain_id: 42161,
         address: address!("7b0c3eb38153614452a56bc9295d1bd084a9190a"),
@@ -139,6 +151,10 @@ pub(crate) const ESCROWS: [Escrow; 6] = [
     },
 ];
 
+/// Production's escrow proxy, the same address on HyperEVM and Polygon. A deployment's escrows
+/// are those [`ESCROWS`] pins for its environment.
+pub const ESCROW: Address = address!("3100b7b49c0f9631c6af25877b5a4e13a47afad6");
+
 /// The pinned escrow of `environment` on `chain_id`.
 pub(crate) fn escrow(chain_id: u64, environment: EscrowEnvironment) -> Option<Address> {
     ESCROWS
@@ -155,14 +171,38 @@ pub(crate) fn escrow_environment(chain_id: u64, address: Address) -> Option<Escr
         .map(|escrow| escrow.environment)
 }
 
+/// The signing domain of a venue settled inside itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VenueDomain {
+    /// The venue.
+    pub venue: VenueId,
+    /// Its signing chain id.
+    pub chain_id: u64,
+    /// The domain's contract.
+    pub address: Address,
+}
+
+/// Signing domains of venues without escrow: Lighter's L2 chain id and zkLighter contract, BSC
+/// and Aster's vault. Quote sets of inventory held there are signed in them; nothing is ever sent
+/// to them.
+pub const VENUE_DOMAINS: [VenueDomain; 2] = [
+    VenueDomain {
+        venue: VenueId::Lighter,
+        chain_id: LIGHTER.id,
+        address: address!("3b4d794a66304f130a4db8f2551b0070dfcf5ca7"),
+    },
+    VenueDomain {
+        venue: VenueId::Aster,
+        chain_id: ASTER.id,
+        address: address!("128463a60784c4d3f46c23af3f65ed859ba87974"),
+    },
+];
+
 /// The contract a venue settled inside itself signs quote sets for, on its own chain, and nothing
 /// is ever sent to: Lighter's zkLighter contract, Aster's vault.
 pub(crate) fn venue_contract(venue: &VenueId) -> Option<Address> {
-    match venue {
-        VenueId::Lighter => Some(address!("3b4d794a66304f130a4db8f2551b0070dfcf5ca7")),
-        VenueId::Aster => Some(address!("128463a60784c4d3f46c23af3f65ed859ba87974")),
-        _ => None,
-    }
+    VENUE_DOMAINS.iter().find(|domain| domain.venue == *venue).map(|domain| domain.address)
 }
 
 /// The contract `venue`'s escrow requests name: its [`venue_contract`], else `environment`'s
@@ -171,11 +211,15 @@ pub(crate) fn contract(venue: &VenueId, environment: EscrowEnvironment) -> Optio
     venue_contract(venue).or_else(|| escrow(chain(venue)?.id, environment))
 }
 
-/// What an environment registers on venues: registering another environment's slot replaces it.
+/// What an environment registers on venues: registering another environment's slot replaces it,
+/// so environments use distinct Aster agent names and Lighter API key indexes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Slots {
-    pub(crate) aster_agent_name: &'static str,
-    pub(crate) lighter_key_index: u8,
+#[non_exhaustive]
+pub struct Slots {
+    /// The name of LaMarge's Aster agent.
+    pub aster_agent_name: &'static str,
+    /// The index of LaMarge's Lighter API key.
+    pub lighter_key_index: u8,
 }
 
 /// `environment`'s Aster agent name and Lighter API key index.
@@ -190,22 +234,28 @@ pub(crate) const fn slots(environment: EscrowEnvironment) -> Slots {
     }
 }
 
+/// Each environment's Aster agent name and Lighter API key index.
+pub const ENVIRONMENT_SLOTS: [(EscrowEnvironment, Slots); 2] = [
+    (EscrowEnvironment::Production, slots(EscrowEnvironment::Production)),
+    (EscrowEnvironment::Development, slots(EscrowEnvironment::Development)),
+];
+
 /// Seconds a quote set outlasts its `valid_until` (`FILL_MAKER_TIMEOUT`), and the latest `t1`.
-pub(crate) const MAKER_TIMEOUT_SECONDS: u64 = 3600;
+pub const MAKER_TIMEOUT_SECONDS: u64 = 3600;
 /// The latest a take's payment refunds, `t2`: the escrow's `MAX_LOCK_DURATION`.
-pub(crate) const TAKER_TIMEOUT_SECONDS: u64 = 86_400;
+pub const TAKER_TIMEOUT_SECONDS: u64 = 86_400;
 /// The most seconds to a route's second take's `pay_by` when signed at once.
-pub(crate) const ROUTE_PAY_WINDOW_SECONDS: u64 = 210;
+pub const ROUTE_PAY_WINDOW_SECONDS: u64 = 210;
 /// A take signed at once with its withdrawal is accepted until this long before its `pay_by`.
-pub(crate) const AT_ONCE_SEND_MARGIN_SECONDS: u64 = 30;
+pub const AT_ONCE_SEND_MARGIN_SECONDS: u64 = 30;
 /// Left before that cutoff for each request of a take signed at once.
-pub(crate) const AT_ONCE_SIGNING_SECONDS: u64 = 30;
+pub const AT_ONCE_SIGNING_SECONDS: u64 = 30;
 /// The least share of a Polygon wallet delivery's pUSD its recipient receives in native USDC.
-pub(crate) const WALLET_SWAP_MIN_BPS: u16 = 9_995;
+pub const WALLET_SWAP_MIN_BPS: u16 = 9_995;
 /// The allowance a permit grants, once.
-pub(crate) const UNLIMITED_ALLOWANCE: U256 = U256::MAX;
+pub const UNLIMITED_ALLOWANCE: U256 = U256::MAX;
 /// The most Lighter charges a taker's account on top of a transfer: 1 USDC.
-pub(crate) const LIGHTER_MAX_TAKER_FEE: U256 = U256::from_limbs([1_000_000, 0, 0, 0]);
+pub const LIGHTER_MAX_TAKER_FEE: U256 = U256::from_limbs([1_000_000, 0, 0, 0]);
 /// USDC on `HyperCore`, as `SendAsset` names it.
 pub(crate) const HYPERLIQUID_USDC: &str = "USDC:0x6d1e7cde53ba9467b783cb7c530ce054";
 /// USDC's `HyperCore` system address: a `SendAsset` there withdraws to the sender's HyperEVM
@@ -217,15 +267,21 @@ pub(crate) const POLYMARKET_WITHDRAW_CONTRACT: Address =
 
 /// `value` rounded up to whole millionths of `venue`'s token: what the venue moves for it.
 /// `None` for an unknown venue or above `2^256 - 1`.
-pub(crate) fn venue_units(value: U256, venue: &VenueId) -> Option<U256> {
+pub fn venue_units(value: U256, venue: &VenueId) -> Option<U256> {
     let step = chain(venue)?.step();
     let remainder = value % step;
     if remainder.is_zero() { Some(value) } else { value.checked_add(step - remainder) }
 }
 
+/// One millionth of `venue`'s token, in base units: venues carry six decimals at most. `None`
+/// for an unknown venue.
+pub fn venue_step(venue: &VenueId) -> Option<U256> {
+    chain(venue).map(Chain::step)
+}
+
 /// A venue's decimal token amount (`"12.5"`, six decimals at most) in base units of a token with
 /// `decimals`, exactly. `None` for any other text.
-pub(crate) fn decimal_units(text: &str, decimals: u8) -> Option<U256> {
+pub fn decimal_units(text: &str, decimals: u8) -> Option<U256> {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     if !digits(whole) || (text.contains('.') && (!digits(fraction) || fraction.len() > 6)) {

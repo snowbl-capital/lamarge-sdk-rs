@@ -37,7 +37,7 @@ const PAY_WINDOW_SECONDS: i64 = 90;
 /// Where a take delivers on its receiving venue, as the caller states it: never taken from the
 /// API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Delivery {
+pub enum Delivery {
     /// Into this account, linked on the receiving venue (for Lighter, the owner of the
     /// delivering account index).
     Account(Address),
@@ -59,42 +59,48 @@ impl Delivery {
 
 /// The caller's terms a take is checked against.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TakeIntent {
-    pub(crate) from: VenueId,
-    pub(crate) to: VenueId,
+pub struct TakeIntent {
+    /// The venue paying.
+    pub from: VenueId,
+    /// The venue receiving.
+    pub to: VenueId,
     /// The most paid, in `from` base units.
-    pub(crate) amount_in: Amount,
+    pub amount_in: Amount,
     /// The least received, in `to` base units.
-    pub(crate) min_out: Amount,
-    pub(crate) max_parts: MaxParts,
+    pub min_out: Amount,
+    /// The most fills.
+    pub max_parts: MaxParts,
     /// `None`: no fee accepted.
-    pub(crate) max_fee_bps: Option<Bps>,
+    pub max_fee_bps: Option<Bps>,
     /// Paid from the escrow-chain wallet rather than the venue account.
-    pub(crate) wallet_funding: bool,
-    pub(crate) delivery: Delivery,
+    pub wallet_funding: bool,
+    /// Where the take delivers.
+    pub delivery: Delivery,
     /// The session address: the payer and signer.
-    pub(crate) payer: Address,
+    pub payer: Address,
     /// The payer's linked Lighter account index, for a take paid from Lighter.
-    pub(crate) payer_account: Option<u64>,
+    pub payer_account: Option<u64>,
     /// Signed at once with a transfer's withdrawal: a route's pay window, and signable only
     /// until the at-once cutoff leaves time to sign.
-    pub(crate) at_once: bool,
+    pub at_once: bool,
     /// A grouped route's second take, signed before the first delivers: a route's pay window.
-    pub(crate) route: bool,
+    pub route: bool,
 }
 
 /// What the flow read for the check: Lighter's owners of the accounts [`lighter_accounts`]
 /// names, and for a take from wallet funds, a fresh read of them (excluding this take).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TakeReads<'a> {
-    pub(crate) lighter_owners: &'a LighterOwners,
-    pub(crate) wallet_funds: Option<&'a WalletFunding>,
+pub struct TakeReads<'a> {
+    /// Lighter's owners of the accounts [`lighter_accounts`] names.
+    pub lighter_owners: &'a LighterOwners,
+    /// For a take from wallet funds, a fresh read of them (`GET /v1/wallets/{venue}`).
+    pub wallet_funds: Option<&'a WalletFunding>,
 }
 
 /// Checks a prepared take (`POST /v1/takes`) against `intent` at `now` and returns its one
 /// payment to sign: a `PayTake` from an escrow venue, the Lighter owner message of a take paid
 /// from Lighter, or the Aster transfer request of a take paid from Aster.
-pub(crate) fn check_take(
+pub fn check_take(
     prepared: &TakePreparation,
     intent: &TakeIntent,
     reads: TakeReads<'_>,
@@ -138,7 +144,7 @@ pub(crate) fn check_take(
 
 /// The Lighter account indexes whose owners [`check_take`] needs: a delivery into Lighter's
 /// account, and a Lighter payment's two accounts.
-pub(crate) fn lighter_accounts(prepared: &TakePreparation, intent: &TakeIntent) -> BTreeSet<u64> {
+pub fn lighter_accounts(prepared: &TakePreparation, intent: &TakeIntent) -> BTreeSet<u64> {
     let mut indexes = BTreeSet::new();
     if intent.to == VenueId::Lighter {
         let delivered = prepared.take.fills.iter().filter_map(|fill| fill.delivery_to.as_deref());
@@ -161,7 +167,7 @@ pub(crate) fn aster_nonce(item: &AsterTransferItem) -> Result<u64, VerificationE
 /// Until when, in Unix seconds, a reserved take can still be signed: its earliest `pay_by`,
 /// sooner for an Aster transfer whose nonce must stay ahead, unless LaMarge issues that request
 /// again right before it is signed (`aster_reissue`).
-pub(crate) fn signable_until(prepared: &TakePreparation) -> Result<i64, VerificationError> {
+pub fn signable_until(prepared: &TakePreparation) -> Result<i64, VerificationError> {
     let mut until = prepared.take.fills.iter().map(|fill| fill.pay_by.timestamp()).min();
     if !prepared.aster_reissue {
         for item in &prepared.to_sign {
@@ -199,7 +205,7 @@ fn nonce_seconds(nonce: u64) -> i64 {
 }
 
 /// The request kind paying a take from `from`.
-fn payment_kind(from: &VenueId) -> Result<ToSignKind, VerificationError> {
+pub fn payment_kind(from: &VenueId) -> Result<ToSignKind, VerificationError> {
     match from {
         VenueId::Lighter => Ok(ToSignKind::LighterTransfer),
         VenueId::Aster => Ok(ToSignKind::AsterTransfer),
@@ -222,7 +228,7 @@ fn account_index(text: &str) -> Option<u64> {
 
 /// A wallet take's `minimum_received` is the least its recipient gets of the wallet token for
 /// all it delivers, as the escrow bounds it; a venue take's is none.
-fn check_minimum_received(take: &Take, intent: &TakeIntent) -> Result<(), VerificationError> {
+pub fn check_minimum_received(take: &Take, intent: &TakeIntent) -> Result<(), VerificationError> {
     let error = differs(details::MINIMUM_RECEIVED);
     let expected = if intent.delivery.wallet() {
         let total = sum(take.fills.iter().map(|fill| fill.amount_out.get()), error)?;
@@ -579,7 +585,9 @@ fn check_aster_take(
 
 /// An Aster transfer request between accounts (`Message` at chain 1666): its `msg`, the transfer
 /// it reads as, and its digest.
-fn aster_transfer(raw: &Value) -> Result<(String, aster::Transfer, B256), VerificationError> {
+pub(crate) fn aster_transfer(
+    raw: &Value,
+) -> Result<(String, aster::Transfer, B256), VerificationError> {
     let parsed = eip712::parse_in::<Message>(raw, &aster::domain(aster::TRANSFER_CHAIN_ID))?;
     let msg = parsed.message.msg;
     let transfer = aster::parse_transfer(&msg).ok_or(differs(details::ASTER_TRANSFER))?;

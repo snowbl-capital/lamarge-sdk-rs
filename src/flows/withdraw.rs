@@ -11,11 +11,11 @@ use super::{linked, records};
 use crate::{
     Error, Result, Session,
     error::ErrorCode,
-    model::{Withdrawal, WithdrawalState},
+    model::{Dex, Withdrawal, WithdrawalState},
     protocol::{
         checks::{
             details::{self, changed, unsupported},
-            withdrawal::{check_send, check_withdrawal, signed_at},
+            withdrawal::{check_margin_withdrawal, check_send, signed_at},
         },
         signing::Verified,
     },
@@ -52,13 +52,15 @@ pub struct WithdrawalRequest {
     to: WithdrawTo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     move_id: Option<MoveId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dex: Option<Dex>,
 }
 
 impl WithdrawalRequest {
     /// A withdrawal named `id` of `amount` (in `venue`'s base units) to `to`. The same id
     /// finds this withdrawal again, never a second one.
     pub fn new(id: ClientId, venue: VenueId, amount: Amount, to: WithdrawTo) -> Self {
-        Self { id, venue, amount, to, move_id: None }
+        Self { id, venue, amount, to, move_id: None, dex: None }
     }
 
     /// Attaches a withdrawal to the signer to move `id`, from the move's origin account by its
@@ -66,6 +68,14 @@ impl WithdrawalRequest {
     #[must_use]
     pub fn move_id(mut self, id: MoveId) -> Self {
         self.move_id = Some(id);
+        self
+    }
+
+    /// Pays a Hyperliquid withdrawal or send from `dex` instead of the perps: [`Dex::Xyz`], a
+    /// standard account's trade.xyz balance. Refused on any other venue.
+    #[must_use]
+    pub fn dex(mut self, dex: Dex) -> Self {
+        self.dex = Some(dex);
         self
     }
 }
@@ -80,6 +90,8 @@ struct Context {
     signer: Address,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     move_id: Option<MoveId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dex: Option<Dex>,
 }
 
 /// A withdrawal's signature, saved before it is first submitted (`{ns}withdrawal:{id}`), then its
@@ -104,6 +116,8 @@ struct PrepareBody<'a> {
     to: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipient: Option<Address>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dex: Option<&'a Dex>,
 }
 
 #[derive(Deserialize)]
@@ -195,6 +209,15 @@ fn validate(session: &Session, request: &WithdrawalRequest) -> Result<()> {
     if request.move_id.is_some() && request.to != WithdrawTo::Signer {
         return Err(Error::InvalidRequest("a move's withdrawal goes to the signer".into()));
     }
+    match (&request.dex, &request.venue) {
+        (None, _) | (Some(Dex::Xyz), VenueId::Hyperliquid) => {}
+        (Some(Dex::Xyz), _) => {
+            return Err(Error::InvalidRequest(
+                "only a Hyperliquid withdrawal or send pays from trade.xyz".into(),
+            ));
+        }
+        (Some(Dex::Unknown(_)), _) => return Err(unsupported(details::SOURCE_DEX).into()),
+    }
     if request.amount == Amount::ZERO {
         return Err(Error::InvalidRequest("amount must be positive".into()));
     }
@@ -216,6 +239,7 @@ async fn run(session: &Session, request: &WithdrawalRequest) -> Result<Withdrawa
         to: request.to,
         signer,
         move_id: request.move_id,
+        dex: request.dex.clone(),
     };
     let stored = records::load::<WithdrawalRecord>(journal, &key).await?;
     if let Some(record) = &stored {
@@ -237,7 +261,13 @@ async fn run(session: &Session, request: &WithdrawalRequest) -> Result<Withdrawa
         tracing::info!("submitting the saved signature");
         record
     } else {
-        let body = PrepareBody { venue: &request.venue, amount: request.amount, to, recipient };
+        let body = PrepareBody {
+            venue: &request.venue,
+            amount: request.amount,
+            to,
+            recipient,
+            dex: request.dex.as_ref(),
+        };
         let call = Call::new(&ops::PREPARE_WITHDRAWAL).json(&body)?;
         let prepared: Prepared = session.transport().send(call, session.auth()).await?;
         let now = session.transport().now();
@@ -283,11 +313,11 @@ fn check(
     typed: &Value,
     at: DateTime<Utc>,
 ) -> Result<Verified> {
-    let (venue, amount) = (&request.venue, request.amount);
+    let (venue, amount, dex) = (&request.venue, request.amount, request.dex.as_ref());
     let checked = match request.to {
-        WithdrawTo::Account(_) => check_send(typed, venue, signer, destination, amount, at),
+        WithdrawTo::Account(_) => check_send(typed, venue, signer, destination, amount, at, dex),
         WithdrawTo::Signer | WithdrawTo::VenueWallet(_) => {
-            check_withdrawal(typed, venue, signer, destination, amount, at)
+            check_margin_withdrawal(typed, venue, signer, destination, amount, at, dex)
         }
     };
     Ok(checked?)

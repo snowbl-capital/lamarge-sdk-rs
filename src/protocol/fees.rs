@@ -6,12 +6,18 @@ use alloy_primitives::{B256, U256, U512, hex, ruint::UintTryFrom};
 use super::checks::details::{self, differs};
 use crate::{deployments, error::VerificationError, types::Bps, types::VenueId};
 
-/// The escrow's tags: a swap id starting with one carries the fee in its next ten bytes.
-const FEE_ON_PAYMENT: [u8; 6] = hex!("de65f326692b");
-const FEE_ON_DELIVERY: [u8; 6] = hex!("cc909c08081a");
-/// Their wallet twins, which a wallet delivery's swap id always carries, fee zero included.
-const WALLET_FEE_ON_PAYMENT: [u8; 6] = hex!("1b4c4374729e");
-const WALLET_FEE_ON_DELIVERY: [u8; 6] = hex!("fcb0d9ddb285");
+/// The escrow's tag of a fee taken on the payment: a swap id starting with it carries the fee in
+/// its next ten bytes.
+pub const FEE_ON_PAYMENT: [u8; 6] = hex!("de65f326692b");
+/// The escrow's tag of a fee taken out of the delivery.
+pub const FEE_ON_DELIVERY: [u8; 6] = hex!("cc909c08081a");
+/// [`FEE_ON_PAYMENT`]'s wallet twin, which a wallet delivery's swap id always carries, fee zero
+/// included: the escrow pays it by plain transfer, never into a venue.
+pub const WALLET_FEE_ON_PAYMENT: [u8; 6] = hex!("1b4c4374729e");
+/// [`FEE_ON_DELIVERY`]'s wallet twin.
+pub const WALLET_FEE_ON_DELIVERY: [u8; 6] = hex!("fcb0d9ddb285");
+/// The most a fee takes of the total it is part of, in basis points, as the escrow bounds it.
+pub const MAX_FEE_BPS: u16 = 100;
 
 /// The tags under the names `pins.json` gives them.
 #[cfg(test)]
@@ -25,14 +31,17 @@ pub(crate) const TAGS_FOR_PINS: [(&str, [u8; 6]); 4] = [
 /// A take's taker fee: charged on top of the payment, or out of what the maker delivers when
 /// the taker pays inside a venue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct Fee {
-    pub(crate) bps: Bps,
-    pub(crate) on_delivery: bool,
+#[non_exhaustive]
+pub struct Fee {
+    /// The fee's basis points.
+    pub bps: Bps,
+    /// Taken out of what the maker delivers, not on top of the payment.
+    pub on_delivery: bool,
 }
 
 /// The fee a take from `from` pays at its pair's `pair_bps`: none without the taker's consent,
 /// `max_fee_bps`.
-pub(crate) fn take_fee(from: &VenueId, pair_bps: Bps, max_fee_bps: Option<Bps>) -> Fee {
+pub fn take_fee(from: &VenueId, pair_bps: Bps, max_fee_bps: Option<Bps>) -> Fee {
     match max_fee_bps {
         None => Fee::default(),
         Some(_) => Fee { bps: pair_bps, on_delivery: deployments::is_venue_settled(from) },
@@ -40,7 +49,7 @@ pub(crate) fn take_fee(from: &VenueId, pair_bps: Bps, max_fee_bps: Option<Bps>) 
 }
 
 /// `⌊amount × bps / 10 000⌋`, exactly and without overflow (`bps ≤ 10 000`).
-pub(crate) fn fee_on(amount: U256, bps: Bps) -> U256 {
+pub fn fee_on(amount: U256, bps: Bps) -> U256 {
     let scale = U256::from(10_000u16);
     let bps = U256::from(bps.get());
     amount / scale * bps + amount % scale * bps / scale
@@ -48,7 +57,7 @@ pub(crate) fn fee_on(amount: U256, bps: Bps) -> U256 {
 
 /// The largest price whose fee on top fits `budget`: `P + ⌊P × bps / 10 000⌋ ≤ budget`, as the
 /// server plans it.
-pub(crate) fn price_within(budget: U256, bps: Bps) -> Option<U256> {
+pub fn price_within(budget: U256, bps: Bps) -> Option<U256> {
     let scale = U512::from(10_000u16);
     let numerator = (wide(budget) + U512::from(1u8)) * scale - U512::from(1u8);
     narrow(numerator / (scale + U512::from(bps.get())))
@@ -84,15 +93,18 @@ fn narrow(value: U512) -> Option<U256> {
 
 /// The fee a swap id carries and where the escrow takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SwapFee {
-    pub(crate) fee: U256,
-    pub(crate) on_delivery: bool,
+#[non_exhaustive]
+pub struct SwapFee {
+    /// The fee, in base units.
+    pub fee: U256,
+    /// Taken out of the delivery, not on the payment.
+    pub on_delivery: bool,
     /// A wallet delivery's swap id: the escrow pays it by plain transfer, never into a venue.
-    pub(crate) wallet: bool,
+    pub wallet: bool,
 }
 
 /// The fee `swap_id` carries; zero on the payment, into a venue, without a tag.
-pub(crate) fn swap_fee(swap_id: &B256) -> SwapFee {
+pub fn swap_fee(swap_id: &B256) -> SwapFee {
     let (tag, rest) = swap_id.split_at(6);
     let (on_delivery, wallet) = match <[u8; 6]>::try_from(tag) {
         Ok(FEE_ON_PAYMENT) => (false, false),
@@ -107,7 +119,7 @@ pub(crate) fn swap_fee(swap_id: &B256) -> SwapFee {
 /// That a fill's fee is the one its swap id carries, taken where its payment says, within what
 /// the taker accepted: on the maker's price from an escrow payment (`on_delivery` false), on
 /// what the offer delivers when the taker pays inside a venue. Without consent, no fee.
-pub(crate) fn check_fee(
+pub fn check_fee(
     swap_id: &B256,
     taker_fee: U256,
     amount_in: U256,
@@ -139,7 +151,7 @@ pub(crate) fn check_fee(
 
 /// The least a wallet delivery of `amount_out` to `to` pays its recipient, as the escrow checks
 /// it: on Polygon `⌈amount_out × 9 995 / 10 000⌉`, elsewhere all of it.
-pub(crate) fn minimum_received(to: &VenueId, amount_out: U256) -> Option<U256> {
+pub fn minimum_received(to: &VenueId, amount_out: U256) -> Option<U256> {
     match to {
         VenueId::Polymarket => mul_div_ceil(
             amount_out,

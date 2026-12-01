@@ -22,11 +22,11 @@ alloy_sol_types::sol! {
 }
 
 /// GMX's `MultichainTransferRouter` on Arbitrum.
-pub(crate) const TRANSFER_ROUTER: alloy_primitives::Address = GMX_ROUTER;
+pub const TRANSFER_ROUTER: alloy_primitives::Address = GMX_ROUTER;
 
 /// `transferOut((token, amount, 0, 0x0, 0x))`: `amount` of Arbitrum USDC from the sender's GMX
 /// Account to the sender's own address, never elsewhere.
-pub(crate) fn transfer_out(amount: U256) -> Bytes {
+pub fn transfer_out(amount: U256) -> Bytes {
     let params = BridgeOutParams {
         token: deployments::GMX.token,
         amount,

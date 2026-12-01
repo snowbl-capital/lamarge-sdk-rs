@@ -236,6 +236,12 @@ pub(crate) const USER: &str = "user";
 pub(crate) const TO_ADDRESS: &str = "toAddress";
 /// The Aster send does not carry a send's own id.
 pub(crate) const CLIENT_TRAN_ID: &str = "clientTranId";
+/// The Aster action is not a withdrawal.
+pub(crate) const TYPE: &str = "type";
+/// The Aster withdrawal goes to another chain than BSC.
+pub(crate) const DESTINATION_CHAIN: &str = "destination Chain";
+/// The Aster withdrawal is not on Aster's mainnet.
+pub(crate) const ASTER_CHAIN: &str = "aster chain";
 
 // Maker.
 /// The preparation is not awaiting its signatures.
@@ -373,6 +379,17 @@ pub(crate) const DIRECT: &str = "direct operation";
 /// The direct operation's funds are read for another owner, token or spender, or no longer
 /// cover it.
 pub(crate) const DIRECT_FUNDING: &str = "direct funding";
+/// A direct amount or minimum is zero, a minimum differs from the amount of the venue's own
+/// token, or a converted deposit is under one cent or its floor.
+pub(crate) const DIRECT_AMOUNT: &str = "direct amount";
+/// A direct operation moves a token other than the venue's, or than Polygon's native USDC
+/// deposited into Polymarket.
+pub(crate) const DIRECT_TOKEN: &str = "direct token";
+/// A direct deposit credits someone else than the request's recipient.
+pub(crate) const DIRECT_RECIPIENT: &str = "direct recipient";
+/// A transaction is none of the direct calls (`approve`, deposit, convert, GMX `transferOut`),
+/// or one encoded otherwise than the SDK builds it.
+pub(crate) const DIRECT_TRANSACTION: &str = "direct transaction";
 /// The bridge's wallet is not a token a bridge starts from or delivers to.
 pub(crate) const BRIDGE_WALLET: &str = "bridge wallet";
 /// The bridge's origin is not one a bridge debits (`HyperCore` or a wallet), or not the one the
@@ -422,6 +439,25 @@ pub(crate) const ACCOUNT_CREDIT: &str = "account credit";
 /// The router's calls are not exactly the whole-output credit and sweep the terms rebuild, or a plain
 /// payout has calls.
 pub(crate) const ORDER_CALLS: &str = "order.output.calls";
+
+// Escrow withdrawals and payment refunds.
+
+/// An escrow withdrawal goes to the margin, or to the owner's wallet, other than asked.
+pub(crate) const TO_MARGIN: &str = "toMargin";
+/// An escrow withdrawal's dex differs from its body's, or is one its venue does not take.
+pub(crate) const DEX: &str = "dex";
+/// A refund names another payment.
+pub(crate) const SWAP_ID: &str = "swapId";
+/// The fill is not a maker's abandoned inside its venue with its payment locked before `t2`.
+pub(crate) const REFUNDABLE: &str = "fill.refundable";
+/// The fill was not delivered inside a venue: its escrow refunds it, not a consent.
+pub(crate) const DELIVER_BY: &str = "fill.deliver_by";
+/// The fill was delivered.
+pub(crate) const DELIVERY_HASH: &str = "fill.delivery_hash";
+/// The escrow's lock no longer permits the refund: not locked, or other terms.
+pub(crate) const PAYMENT_LOCK: &str = "locks";
+/// The escrow does not answer the refund consent's digest: not the consent's contract.
+pub(crate) const REFUND_DIGEST: &str = "refundPaymentDigest";
 
 /// A [`VerificationKind::Differs`] failure of `detail`.
 pub(crate) const fn differs(detail: &'static str) -> VerificationError {

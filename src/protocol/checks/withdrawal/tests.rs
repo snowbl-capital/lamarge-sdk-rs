@@ -17,7 +17,7 @@ fn withdraw(
     destination: Address,
     amount: u128,
 ) -> Result<Verified, VerificationError> {
-    check_withdrawal(raw, venue, OWNER, destination, units(amount), fixtures::now())
+    check_margin_withdrawal(raw, venue, OWNER, destination, units(amount), fixtures::now(), None)
 }
 
 /// `intents.test.ts` "withdrawal pins exact schema and prevents external destinations or fee
@@ -84,15 +84,15 @@ fn a_withdrawal_pins_its_destination_amount_and_fee() {
     );
 }
 
-/// `aster.test.ts` "an Aster withdrawal is pinned to …" and `withdraw.test.ts` "an Aster
-/// withdrawal is refused before any request": Aster's `Action` is deferred.
+/// `withdraw.test.ts` "an Aster withdrawal is refused before any request": the flows' check
+/// signs no Aster `Action`.
 #[test]
 fn aster_and_gmx_withdrawals_are_unsupported() {
     for venue in [VenueId::Aster, VenueId::Gmx, VenueId::Lighter] {
         let error = withdraw(&sample("send_asset_withdrawal"), &venue, OWNER, 1).unwrap_err();
         assert_eq!(error.kind, VerificationKind::Unsupported, "{venue}");
         assert_eq!(
-            withdrawal_cost(&sample("send_asset_withdrawal"), &venue).unwrap_err().kind,
+            margin_withdrawal_cost(&sample("send_asset_withdrawal"), &venue).unwrap_err().kind,
             VerificationKind::Unsupported
         );
     }
@@ -104,7 +104,7 @@ fn send(
     recipient: Address,
     amount: u128,
 ) -> Result<Verified, VerificationError> {
-    check_send(raw, venue, OWNER, recipient, units(amount), fixtures::now())
+    check_send(raw, venue, OWNER, recipient, units(amount), fixtures::now(), None)
 }
 
 /// The vector's internal transfer with its `op` arguments replaced and its hash rebuilt.
@@ -179,7 +179,8 @@ fn a_polymarket_send_is_checked_by_rebuilding_its_hash() {
 }
 
 /// `send.test.ts` "a Hyperliquid send names its recipient, mainnet and the two dexes" and
-/// "trade.xyz pays a Hyperliquid send only when asked" (trade.xyz is deferred here).
+/// "trade.xyz pays a Hyperliquid send only when asked" (see also
+/// `trade_xyz_pays_only_when_asked`).
 #[test]
 fn a_hyperliquid_send_names_its_recipient_mainnet_and_the_two_dexes() {
     let hl =
@@ -290,17 +291,25 @@ fn signing_times_read_each_venues_own_unit() {
     assert_eq!(signed_at(&sample("fund_offer")).unwrap_err().detail, details::TYPED_DATA);
     // A stored signature is checked again at its own signing time.
     let stored = sample("send_asset_withdrawal");
-    let later =
-        check_withdrawal(&stored, &VenueId::Hyperliquid, OWNER, OWNER, units(12_500_000), at(3600));
+    let later = check_margin_withdrawal(
+        &stored,
+        &VenueId::Hyperliquid,
+        OWNER,
+        OWNER,
+        units(12_500_000),
+        at(3600),
+        None,
+    );
     assert_eq!(later.unwrap_err().kind, VerificationKind::Stale);
     assert!(
-        check_withdrawal(
+        check_margin_withdrawal(
             &stored,
             &VenueId::Hyperliquid,
             OWNER,
             OWNER,
             units(12_500_000),
-            signed_at(&stored).unwrap()
+            signed_at(&stored).unwrap(),
+            None,
         )
         .is_ok()
     );
@@ -309,22 +318,168 @@ fn signing_times_read_each_venues_own_unit() {
 #[test]
 fn a_withdrawals_cost_is_its_signed_amount() {
     assert_eq!(
-        withdrawal_cost(&sample("send_asset_withdrawal"), &VenueId::Hyperliquid).unwrap(),
+        margin_withdrawal_cost(&sample("send_asset_withdrawal"), &VenueId::Hyperliquid).unwrap(),
         units(12_500_000)
     );
     assert_eq!(
-        withdrawal_cost(&sample("polymarket_withdraw"), &VenueId::Polymarket).unwrap(),
+        margin_withdrawal_cost(&sample("polymarket_withdraw"), &VenueId::Polymarket).unwrap(),
         units(10_000_000)
     );
     let garbled = edited(sample("send_asset_withdrawal"), |raw| {
         raw["message"]["amount"] = json!("12.5000001");
     });
     assert_eq!(
-        withdrawal_cost(&garbled, &VenueId::Hyperliquid).unwrap_err().detail,
+        margin_withdrawal_cost(&garbled, &VenueId::Hyperliquid).unwrap_err().detail,
         details::AMOUNT
     );
     assert_eq!(
-        withdrawal_cost(&sample("polymarket_withdraw"), &VenueId::Hyperliquid).unwrap_err().detail,
+        margin_withdrawal_cost(&sample("polymarket_withdraw"), &VenueId::Hyperliquid)
+            .unwrap_err()
+            .detail,
         details::PRIMARY_TYPE
     );
+}
+
+const USDT: u128 = 1_000_000_000_000_000_000;
+
+/// `aster.test.ts`'s Aster withdrawal of 10 USDT after a 0.11 USDT fee, by [`OWNER`] at [`NOW`],
+/// its message's `patch` fields replaced.
+fn action(patch: &Value) -> Value {
+    let mut message = json!({
+        "type": "Withdraw", "destination": OWNER, "destination Chain": "BSC", "token": "USDT",
+        "amount": "10.11", "fee": "0.11", "nonce": (i128::from(NOW) * 1_000_000).to_string(),
+        "aster chain": "Mainnet",
+    });
+    for (name, value) in patch.as_object().unwrap() {
+        message[name] = value.clone();
+    }
+    json!({
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"}, {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "verifyingContract", "type": "address"},
+            ],
+            "Action": [
+                {"name": "type", "type": "string"}, {"name": "destination", "type": "address"},
+                {"name": "destination Chain", "type": "string"}, {"name": "token", "type": "string"},
+                {"name": "amount", "type": "string"}, {"name": "fee", "type": "string"},
+                {"name": "nonce", "type": "uint256"}, {"name": "aster chain", "type": "string"},
+            ],
+        },
+        "primaryType": "Action",
+        "domain": {
+            "name": "Aster", "version": "1", "chainId": 56,
+            "verifyingContract": "0x0000000000000000000000000000000000000000",
+        },
+        "message": message,
+    })
+}
+
+fn aster_withdraw(
+    raw: &Value,
+    destination: Address,
+    amount: u128,
+) -> Result<Verified, VerificationError> {
+    check_withdrawal(raw, &VenueId::Aster, OWNER, destination, units(amount), fixtures::now(), None)
+}
+
+/// `aster.test.ts` "an Aster withdrawal is pinned to the account, BSC, USDT, a bounded fee and a
+/// fresh nonce": the public check accepts it as the TypeScript SDK does.
+#[test]
+fn an_aster_withdrawal_is_pinned_to_the_account_bsc_usdt_a_bounded_fee_and_a_fresh_nonce() {
+    let ten = 10 * USDT;
+    let verified = aster_withdraw(&action(&json!({})), OWNER, ten).unwrap();
+    assert_eq!(verified.not_after(), Some(NOW + 60));
+    assert_eq!(withdrawal_cost(&action(&json!({})), &VenueId::Aster).unwrap(), units(ten));
+    assert_eq!(signed_at(&action(&json!({}))).unwrap(), at(0));
+    let stale_nonce = ((i128::from(NOW) - 61) * 1_000_000).to_string();
+    let refused = [
+        (json!({"amount": "10.1"}), ten, details::AMOUNT),
+        (json!({"fee": "2.000001", "amount": "12.000001"}), ten, details::FEE),
+        (json!({"destination": OTHER}), ten, details::DESTINATION),
+        (json!({"destination Chain": "Arbitrum"}), ten, details::DESTINATION_CHAIN),
+        (json!({"token": "USDC"}), ten, details::TOKEN),
+        (json!({"type": "Transfer"}), ten, details::TYPE),
+        (json!({"aster chain": "Testnet"}), ten, details::ASTER_CHAIN),
+        (json!({"nonce": stale_nonce}), ten, details::NONCE),
+        (json!({}), 10_110_000_000_000_000_000, details::AMOUNT),
+        (json!({}), 10_000_000, details::AMOUNT),
+    ];
+    for (index, (patch, amount, detail)) in refused.iter().enumerate() {
+        let error = aster_withdraw(&action(patch), OWNER, *amount).unwrap_err();
+        assert_eq!(error.detail, *detail, "case {index}");
+    }
+    let elsewhere = edited(action(&json!({})), |raw| raw["domain"]["chainId"] = json!(42161));
+    assert!(aster_withdraw(&elsewhere, OWNER, ten).is_err());
+    assert_eq!(
+        aster_withdraw(&action(&json!({})), OTHER, ten).unwrap_err().detail,
+        details::DESTINATION
+    );
+    // The flows' own check still signs no Aster withdrawal.
+    let error = withdraw(&action(&json!({})), &VenueId::Aster, OWNER, ten).unwrap_err();
+    assert_eq!(error.kind, VerificationKind::Unsupported);
+}
+
+/// The nonce window is exact to the microsecond, on both sides, at a fractional clock; the fee is
+/// 2 USDT at most.
+#[test]
+fn an_aster_withdrawal_nonce_is_within_sixty_seconds_exactly_and_its_fee_two_usdt() {
+    let ten = 10 * USDT;
+    let half = chrono::DateTime::from_timestamp(NOW, 500_000_000).unwrap();
+    let now = i128::from(NOW) * 1_000_000;
+    for (clock, center) in [(fixtures::now(), now), (half, now + 500_000)] {
+        for (offset, accepted) in
+            [(60_000_000, true), (60_000_001, false), (-60_000_000, true), (-60_000_001, false)]
+        {
+            let nonce = (center + offset).to_string();
+            let raw = action(&json!({"nonce": nonce}));
+            let checked =
+                check_withdrawal(&raw, &VenueId::Aster, OWNER, OWNER, units(ten), clock, None);
+            if accepted {
+                let limit = i64::try_from((center + offset) / 1_000_000).unwrap() + 60;
+                assert_eq!(checked.unwrap().not_after(), Some(limit), "{clock} {offset}");
+            } else {
+                assert_eq!(checked.unwrap_err().detail, details::NONCE, "{clock} {offset}");
+            }
+        }
+    }
+    let overflow = action(&json!({"nonce": U256::MAX.to_string()}));
+    assert_eq!(aster_withdraw(&overflow, OWNER, ten).unwrap_err().detail, details::NONCE);
+    let most = action(&json!({"fee": "2", "amount": "12"}));
+    assert!(aster_withdraw(&most, OWNER, ten).is_ok());
+    let more = action(&json!({"fee": "2.000001", "amount": "12.000001"}));
+    assert_eq!(aster_withdraw(&more, OWNER, ten).unwrap_err().detail, details::FEE);
+}
+
+/// `send.test.ts` "trade.xyz pays a Hyperliquid send only when asked" and `withdraw.test.ts` "a
+/// standard Hyperliquid account withdraws from trade.xyz as asked".
+#[test]
+fn trade_xyz_pays_only_when_asked() {
+    let xyz = Some(&Dex::Xyz);
+    let at = fixtures::now();
+    let edit = |name: &str, field: &str, value: Value| {
+        edited(sample(name), |raw| raw["message"][field] = value.clone())
+    };
+    let from_xyz = edit("send_asset_send", "sourceDex", json!("xyz"));
+    let hl = VenueId::Hyperliquid;
+    let amount = units(5_250_000);
+    assert!(check_send(&from_xyz, &hl, OWNER, MAKER, amount, at, xyz).is_ok());
+    // The perps answered for trade.xyz, or trade.xyz unasked, sign nothing.
+    let perps = sample("send_asset_send");
+    let refused = check_send(&perps, &hl, OWNER, MAKER, amount, at, xyz).unwrap_err();
+    assert_eq!(refused.detail, details::SOURCE_DEX);
+    let unasked = check_send(&from_xyz, &hl, OWNER, MAKER, amount, at, None).unwrap_err();
+    assert_eq!(unasked.detail, details::SOURCE_DEX);
+    let out = units(12_500_000);
+    let withdrawal = edit("send_asset_withdrawal", "sourceDex", json!("xyz"));
+    assert!(check_withdrawal(&withdrawal, &hl, OWNER, OWNER, out, at, xyz).is_ok());
+    let perps = sample("send_asset_withdrawal");
+    let refused = check_withdrawal(&perps, &hl, OWNER, OWNER, out, at, xyz).unwrap_err();
+    assert_eq!(refused.detail, details::SOURCE_DEX);
+    // Only Hyperliquid has a trade.xyz balance.
+    let pm = check_withdrawal(&perps, &VenueId::Polymarket, OWNER, OWNER, out, at, xyz);
+    assert_eq!(pm.unwrap_err(), differs(details::VENUE));
+    let aster = check_withdrawal(&perps, &VenueId::Aster, OWNER, OWNER, out, at, xyz);
+    assert_eq!(aster.unwrap_err(), differs(details::VENUE));
 }

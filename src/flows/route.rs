@@ -998,7 +998,7 @@ impl Run<'_> {
             .iter()
             .try_fold(U256::ZERO, |sum, fill| sum.checked_add(fill.amount_out.get()))
             .ok_or(differs(details::AMOUNT_OUT))?;
-        check_route_intent(first, &second, self.hub.address(), delivers)?;
+        crate::protocol::check_route_intent(first, &second, self.hub.address(), delivers)?;
         let balances = self.session.account().balances().await?;
         let first_intent =
             take::intent(self.session, &request.first_terms(self.hub.address()), &balances)?;
@@ -1072,35 +1072,6 @@ impl Run<'_> {
             tracing::warn!(%error, "a route's signature not forgotten");
         }
     }
-}
-
-/// The route's second transfer, as LaMarge made it, is the route's; `delivers` is what the
-/// first take delivers on `via`.
-fn check_route_intent(
-    first: &TransferIntent,
-    second: &TransferIntent,
-    hub: Address,
-    delivers: U256,
-) -> Result<()> {
-    let then = first_then(first)?;
-    let same = second.previous_transfer_id == Some(first.id)
-        && second.from == first.to
-        && second.to == then.to
-        && second.payer == hub
-        && second.recipient == then.recipient
-        && second.destination == then.destination.clone().unwrap_or(Destination::Venue)
-        && second.max_fee_bps == then.max_fee_bps
-        && second.withdrawal_preparation.is_none();
-    if !same {
-        return Err(changed(details::DESTINATION).into());
-    }
-    let (pays, planned) = (second.amount_in.get(), then.amount_in.get());
-    let share = then.min_out.get().checked_mul(pays).map(|scaled| scaled / planned);
-    let ok = !pays.is_zero()
-        && pays <= delivers
-        && pays.checked_mul(U256::from(100u8)).is_some_and(|hundred| hundred >= planned)
-        && share.is_some_and(|share| second.min_out.get() >= share);
-    if ok { Ok(()) } else { Err(changed(details::AMOUNT).into()) }
 }
 
 fn first_then(first: &TransferIntent) -> Result<&crate::model::TransferThen> {

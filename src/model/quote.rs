@@ -109,44 +109,46 @@ pub struct QuoteLines {
 
 /// One pool's quote set to sign for a lines publication.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct QuoteLineDraft {
+#[non_exhaustive]
+pub struct QuoteLineDraft {
     /// The pool.
-    pub(crate) order_id: OrderId,
+    pub order_id: OrderId,
     /// The pool's venue.
-    pub(crate) venue: VenueId,
+    pub venue: VenueId,
     /// The draft, named by its signature.
-    pub(crate) draft_id: Uuid,
+    pub draft_id: Uuid,
     /// The sequence it signs.
-    pub(crate) sequence: u64,
+    pub sequence: u64,
     /// The last admission time, Unix seconds.
-    pub(crate) valid_until: u64,
+    pub valid_until: u64,
     /// The signed settlement deadline, Unix seconds.
-    pub(crate) expires_at: u64,
+    pub expires_at: u64,
     /// The line's stock; not signed on chain.
-    pub(crate) quote_size: Amount,
+    pub quote_size: Amount,
     /// The quotes to sign.
-    pub(crate) quotes: Vec<Quote>,
+    pub quotes: Vec<Quote>,
     /// The quote set's typed data.
-    pub(crate) to_sign: Vec<ToSign>,
+    pub to_sign: Vec<ToSign>,
 }
 
 /// A prepared lines publication: the normalized lines and the drafts to sign.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct QuoteLinesPreparation {
+#[non_exhaustive]
+pub struct QuoteLinesPreparation {
     /// The preparation.
-    pub(crate) id: Uuid,
+    pub id: Uuid,
     /// The identity.
-    pub(crate) quote_identity_id: QuoteIdentityId,
+    pub quote_identity_id: QuoteIdentityId,
     /// The lines' revision it replaces.
-    pub(crate) expected_revision: Revision,
+    pub expected_revision: Revision,
     /// The last admission time, Unix seconds.
-    pub(crate) valid_until: u64,
+    pub valid_until: u64,
     /// The lines, normalized and sorted by venue.
-    pub(crate) lines: Vec<QuoteLine>,
+    pub lines: Vec<QuoteLine>,
     /// One draft per pool to quote.
-    pub(crate) drafts: Vec<QuoteLineDraft>,
+    pub drafts: Vec<QuoteLineDraft>,
     /// The pools whose quotes the publication pulls.
-    pub(crate) cancels: Vec<OrderId>,
+    pub cancels: Vec<OrderId>,
 }
 
 /// A quote identity's lease: its quotes admit takes only while it runs.

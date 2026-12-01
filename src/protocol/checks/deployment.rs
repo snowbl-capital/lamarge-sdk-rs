@@ -12,7 +12,7 @@ use crate::{
 /// permit domain, wallet token and escrow (any environment's). Returns the environment of an
 /// escrow venue's escrow; `None` for a venue settled inside itself, whose listed escrow is its
 /// signing domain's contract.
-pub(crate) fn check_registry(
+pub fn check_registry(
     venue: &VenueId,
     chain: &EscrowChain,
 ) -> Result<Option<EscrowEnvironment>, VerificationError> {

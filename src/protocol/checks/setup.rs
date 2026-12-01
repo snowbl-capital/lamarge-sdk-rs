@@ -44,15 +44,12 @@ pub(crate) fn check_setup_step(
     now: DateTime<Utc>,
 ) -> Result<Verified, VerificationError> {
     let request = step.to_sign.as_ref().ok_or(differs(details::TO_SIGN))?;
-    let (kind, settled) = match step.step {
-        SetupStepKind::Permit => (SignRequestKind::Permit, None),
-        SetupStepKind::Agent => (SignRequestKind::AsterApproval, Some(VenueId::Aster)),
-        SetupStepKind::ApiKey => (SignRequestKind::LighterApiKey, Some(VenueId::Lighter)),
-        SetupStepKind::Unknown(_) => return Err(unsupported(details::SETUP_STEP)),
+    check_setup_kind(&step.step, &request.kind)?;
+    let settled = match step.step {
+        SetupStepKind::Agent => Some(VenueId::Aster),
+        SetupStepKind::ApiKey => Some(VenueId::Lighter),
+        _ => None,
     };
-    if request.kind != kind {
-        return Err(differs(details::SETUP_KIND));
-    }
     if settled.as_ref().is_some_and(|settled| settled != venue) {
         return Err(unsupported(details::SETUP_STEP));
     }
@@ -60,7 +57,7 @@ pub(crate) fn check_setup_step(
         return Err(differs(details::TO_SIGN_SIGNER));
     }
     let typed_data = || request.typed_data.as_ref().ok_or(differs(details::TYPED_DATA));
-    match kind {
+    match request.kind {
         SignRequestKind::Permit => check_permit(typed_data()?, venue, owner, environment, now),
         SignRequestKind::AsterApproval => {
             check_aster_approval(typed_data()?, &request.reference, owner, environment, now)
@@ -78,6 +75,21 @@ pub(crate) fn check_setup_step(
             )
         }
     }
+}
+
+/// Checks that setup `step` asks its one kind of signature: a `permit`, Aster's agent approval
+/// (`agent`) or a Lighter API key registration (`api_key`).
+pub fn check_setup_kind(
+    step: &SetupStepKind,
+    kind: &SignRequestKind,
+) -> Result<(), VerificationError> {
+    let expected = match step {
+        SetupStepKind::Permit => SignRequestKind::Permit,
+        SetupStepKind::Agent => SignRequestKind::AsterApproval,
+        SetupStepKind::ApiKey => SignRequestKind::LighterApiKey,
+        SetupStepKind::Unknown(_) => return Err(unsupported(details::SETUP_STEP)),
+    };
+    if *kind == expected { Ok(()) } else { Err(differs(details::SETUP_KIND)) }
 }
 
 /// Checks the wallet permit a transfer from wallet funds asks for
@@ -102,7 +114,7 @@ pub(crate) fn check_wallet_permit(
 
 /// An EIP-2612 permit in the pinned domain of `venue`'s token, by `owner`, of an unlimited
 /// allowance to `environment`'s escrow on that chain, its deadline within ten minutes.
-fn check_permit(
+pub fn check_permit(
     raw: &Value,
     venue: &VenueId,
     owner: Address,
@@ -134,7 +146,7 @@ fn check_permit(
 /// agent for `owner`, for a year, trading perps only (no spot, no withdrawal), from a few narrow
 /// public addresses if it lists any, under the prepared nonce (`reference`), within a minute of
 /// `now`.
-fn check_aster_approval(
+pub fn check_aster_approval(
     raw: &Value,
     reference: &str,
     owner: Address,

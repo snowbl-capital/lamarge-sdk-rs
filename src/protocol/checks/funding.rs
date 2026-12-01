@@ -18,21 +18,22 @@ use crate::{
 
 /// The caller's terms a transfer's funding plan is checked against.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PlanTerms {
-    pub(crate) from: VenueId,
+pub struct PlanTerms {
+    /// The venue paying.
+    pub from: VenueId,
     /// The session address.
-    pub(crate) payer: Address,
+    pub payer: Address,
     /// The transfer's amount, in `from` base units.
-    pub(crate) amount_in: Amount,
+    pub amount_in: Amount,
     /// Paid from the escrow-chain wallet: nothing may leave the venue for it.
-    pub(crate) wallet_funding: bool,
+    pub wallet_funding: bool,
 }
 
 /// Checks a transfer's funding plan (`TransferIntent.funding_plan`, `None` when the server could
 /// not plan: its `funding_plan_error` says why) at `now`: what the transfer will ask the payer to
 /// sign is at most a permit, a margin withdrawal and the payment, in that order, on `from`'s
 /// chain, for `terms`' amount, observed within two minutes.
-pub(crate) fn check_funding_plan<'a>(
+pub fn check_funding_plan<'a>(
     plan: Option<&'a FundingPlan>,
     terms: &PlanTerms,
     environment: EscrowEnvironment,

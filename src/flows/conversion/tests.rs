@@ -98,8 +98,8 @@ impl Mocked {
         for venue in venues.as_array_mut().unwrap() {
             if venue["id"] == "polymarket" {
                 venue["chain"]["wallet_funding"]["conversion"] = json!({
-                    "token": native_usdc(), "symbol": "USDC", "decimals": 6,
-                    "converter": CONVERTER, "min_out_bps": 9_995, "minimum": "10000",
+                    "token": POLYGON_USDC, "symbol": "USDC", "decimals": 6,
+                    "converter": POLYGON_FUNDING_CONVERTER, "min_out_bps": 9_995, "minimum": "10000",
                 });
             }
         }
@@ -111,7 +111,7 @@ impl Mocked {
         let server = Arc::new(Mutex::new(Server {
             conversion: json!({
                 "amount_in": "5002500", "min_out": "5000000", "id": CONVERSION, "chain_id": 137,
-                "escrow": escrow(), "payer": owner, "converter": CONVERTER, "token": native_usdc(),
+                "escrow": escrow(), "payer": owner, "converter": POLYGON_FUNDING_CONVERTER, "token": POLYGON_USDC,
                 "nonce": "3", "deadline": (now + 1_800).to_string(), "prepared_block": 1,
                 "state": "prepared", "attempts": [], "tx_hash": null, "received": null,
                 "block_number": null,
@@ -149,7 +149,7 @@ impl Mocked {
                 let observed = at(clock.load(Ordering::SeqCst) - NOW);
                 ok(json!({
                     "conversion": {
-                        "token": native_usdc(), "balance": server.balance.to_string(),
+                        "token": POLYGON_USDC, "balance": server.balance.to_string(),
                         "allowance": server.allowance.to_string(),
                     },
                     "venue": "polymarket", "chain_id": 137, "escrow": escrow(),
@@ -212,7 +212,7 @@ async fn an_approval_comes_first_then_the_convert_call_after_its_fence() {
     assert!(matches!(mocked.pass(&sender).await.unwrap(), Progress::Waiting));
     let [approval] = sender.asked().try_into().unwrap();
     assert_eq!(approval.id, format!("lamarge.conversion.{CONVERSION}.approve"));
-    assert_eq!((approval.chain_id, approval.to, approval.value), (137, native_usdc(), U256::ZERO));
+    assert_eq!((approval.chain_id, approval.to, approval.value), (137, POLYGON_USDC, U256::ZERO));
     let mut expected = APPROVE.to_vec();
     expected.extend_from_slice(&[0; 12]);
     expected.extend_from_slice(escrow().as_slice());

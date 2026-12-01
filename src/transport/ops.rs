@@ -191,6 +191,15 @@ ops! {
     GET_TAKE_HISTORY = Op::get("getTakeHistory", "/v1/takes/history", Session).secret();
     GET_FILLS = Op::get("getFills", "/v1/fills", Either).secret();
     GET_FILL_HISTORY = Op::get("getV1FillsHistory", "/v1/fills/history", Either);
+    /// Idempotent by fill: an accepted fill is accepted again.
+    ACCEPT_FILL = Op::post("acceptFill", "/v1/fills/{id}/accept", Either).retried();
+    /// Exact retries answer the fill again.
+    SUBMIT_DELIVERY =
+        Op::post("submitDelivery", "/v1/fills/{id}/delivery", Either).retried().secret();
+    PREPARE_PAYMENT_REFUND =
+        Op::post("preparePaymentRefund", "/v1/fills/{id}/refund/prepare", Session);
+    SUBMIT_PAYMENT_REFUND =
+        Op::post("submitPaymentRefund", "/v1/fills/{id}/refund", Session).retried();
     GET_ORDERS = Op::get("getOrders", "/v1/orders", Either);
     GET_ORDER = Op::get("getOrder", "/v1/orders/{id}", Either);
     GET_ORDER_HISTORY = Op::get("getV1OrdersHistory", "/v1/orders/history", Either);
@@ -281,12 +290,8 @@ ops! {
 /// Operations out of 0.1's scope, with the reason.
 #[cfg(test)]
 pub(crate) const DEFERRED: &[(&str, &str)] = &[
-    ("preparePaymentRefund", "refunds are an active market making obligation: 0.2"),
-    ("submitPaymentRefund", "refunds are an active market making obligation: 0.2"),
     ("postEscrowWithdrawPrepare", "escrow available-balance withdrawal: web-only today"),
     ("postEscrowWithdraw", "escrow available-balance withdrawal: web-only today"),
-    ("acceptFill", "active market making: 0.2"),
-    ("submitDelivery", "active market making: 0.2"),
     ("postLinkChallenge", "linking another owner: one key per session in 0.1"),
 ];
 

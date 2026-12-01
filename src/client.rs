@@ -171,6 +171,16 @@ impl Client {
         Ok(check_deployment(&venues, self.inner.environment.escrow_environment())?)
     }
 
+    /// The address owning Lighter account `index`, as Lighter's public API reports it (never
+    /// LaMarge's record of a link), read through [`ClientBuilder::lighter_reads`] when set;
+    /// `None` when Lighter answers for no such account.
+    pub async fn lighter_account_owner(
+        &self,
+        index: u64,
+    ) -> Result<Option<alloy_primitives::Address>> {
+        crate::flows::lighter_owner(&self.inner, index).await
+    }
+
     /// Signs in with Sign-In with Ethereum: the deployment check and the challenge are asked
     /// together and the deployment decides first; the challenge must name this environment's
     /// app origin, the signer's address and a current window before it is signed

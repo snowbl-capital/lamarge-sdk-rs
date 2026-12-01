@@ -27,10 +27,12 @@ use crate::{
 
 mod bridge;
 mod conversion;
+mod direct;
 mod maker;
 mod move_funds;
 mod quoter;
-mod records;
+pub(crate) mod records;
+mod refund;
 mod route;
 mod setup;
 mod take;
@@ -38,10 +40,18 @@ mod transfer;
 mod withdraw;
 
 pub use bridge::*;
-pub use conversion::{ConversionPreview, ConversionTerms};
+pub use conversion::{
+    ConversionPreview, ConversionTerms, POLYGON_FUNDING_CONVERTER, POLYGON_USDC,
+    check_conversion_capability, conversion_minimum,
+};
+pub use direct::{
+    DirectInspection, DirectOutcome, DirectStep, DirectWait, check_direct_amounts,
+    inspect_direct_transaction,
+};
 pub use maker::*;
 pub use move_funds::{MoveFundsRequest, MoveOutcome, MovePlan, MoveWait};
 pub use quoter::*;
+pub use refund::check_escrow_locks;
 pub use route::{RouteLeg, RouteNotCommitted, RouteOutcome, RouteRequest, groupable};
 pub use take::*;
 pub use transfer::*;
@@ -184,7 +194,7 @@ fn linked<'a>(balances: &'a [Balance], venue: &VenueId, address: Address) -> Res
 }
 
 /// The owner Lighter's public API reports for account `index`, if it answers for it.
-async fn lighter_owner(transport: &Inner, index: u64) -> Result<Option<Address>> {
+pub(crate) async fn lighter_owner(transport: &Inner, index: u64) -> Result<Option<Address>> {
     let answer: Value = transport.lighter_get(&lighter::account_path(index)).await?;
     Ok(lighter::account_owner(&answer, index))
 }

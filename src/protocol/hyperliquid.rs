@@ -3,10 +3,7 @@
 
 use std::borrow::Cow;
 
-use alloy_dyn_abi::{
-    DynSolValue, TypedData,
-    eip712::{PropertyDef, Resolver, TypeDef},
-};
+use alloy_dyn_abi::{DynSolValue, TypedData};
 use alloy_primitives::Address;
 use alloy_sol_types::Eip712Domain;
 use serde_json::json;
@@ -55,24 +52,11 @@ pub(crate) struct SendAsset {
 impl SendAsset {
     /// The payload a signer is given: these values under Hyperliquid's pinned domain.
     pub(crate) fn typed_data(&self) -> TypedData {
-        let domain = domain();
-        let mut resolver = Resolver::default();
-        let props = |fields: &[(&str, &str)]| {
-            fields.iter().map(|(name, kind)| PropertyDef::new_unchecked(*kind, *name)).collect()
-        };
-        let domain_fields = [
-            ("name", "string"),
-            ("version", "string"),
-            ("chainId", "uint256"),
-            ("verifyingContract", "address"),
-        ];
-        resolver.ingest(TypeDef::new_unchecked("EIP712Domain".to_owned(), props(&domain_fields)));
-        resolver.ingest(TypeDef::new_unchecked(PRIMARY.to_owned(), props(&FIELDS)));
-        TypedData {
-            domain,
-            resolver,
-            primary_type: PRIMARY.to_owned(),
-            message: json!({
+        eip712::custom_typed(
+            domain(),
+            PRIMARY,
+            &FIELDS,
+            json!({
                 "hyperliquidChain": self.hyperliquid_chain,
                 "destination": self.destination,
                 "sourceDex": self.source_dex,
@@ -82,7 +66,7 @@ impl SendAsset {
                 "fromSubAccount": self.from_sub_account,
                 "nonce": self.nonce,
             }),
-        }
+        )
     }
 }
 
@@ -90,9 +74,7 @@ impl Schema for SendAsset {
     const PRIMARY: &'static str = PRIMARY;
 
     fn encode_type() -> Cow<'static, str> {
-        let fields: Vec<String> =
-            FIELDS.iter().map(|(name, kind)| format!("{kind} {name}")).collect();
-        Cow::Owned(format!("{PRIMARY}({})", fields.join(",")))
+        eip712::custom_encode_type(PRIMARY, &FIELDS)
     }
 
     fn decode(value: &DynSolValue) -> Option<Self> {

@@ -272,3 +272,49 @@ pub type SendFuture<'a> =
 /// The future [`TransactionSender::status`] returns; an `Err` is read as [`SendStatus::Unknown`].
 pub type StatusFuture<'a> =
     Pin<Box<dyn Future<Output = Result<SendStatus, HostError>> + Send + 'a>>;
+
+/// The block a [`ChainCall`] reads at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BlockTag {
+    /// The chain's head.
+    Latest,
+    /// The latest finalized block.
+    Finalized,
+}
+
+/// A read-only contract call (`eth_call`) the SDK asks the host to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ChainCall {
+    /// The chain.
+    pub chain_id: u64,
+    /// The contract called.
+    pub to: alloy_primitives::Address,
+    /// The calldata.
+    pub data: Vec<u8>,
+    /// The block read.
+    pub block: BlockTag,
+}
+
+/// Reads contracts for a flow that checks chain state before it signs: today the escrow's lock
+/// of a payment before a maker's refund consent
+/// ([`Session::refund_payment`](crate::Session::refund_payment)).
+///
+/// The host owns the RPC endpoints of each chain; a chain it cannot read is an `Err`, and the
+/// flow signs nothing.
+pub trait ChainReader: Send + Sync {
+    /// Makes `call` and returns the return data, or an `Err` when it reverted or no answer came.
+    fn call(&self, call: ChainCall) -> ChainCallFuture<'_>;
+}
+
+/// One reader shared by several runs.
+impl<T: ChainReader + ?Sized> ChainReader for Arc<T> {
+    fn call(&self, call: ChainCall) -> ChainCallFuture<'_> {
+        (**self).call(call)
+    }
+}
+
+/// The future [`ChainReader::call`] returns.
+pub type ChainCallFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<u8>, HostError>> + Send + 'a>>;

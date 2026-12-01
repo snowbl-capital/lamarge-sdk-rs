@@ -75,7 +75,7 @@ impl BridgeTerms {
         self
     }
 
-    pub(super) fn expectation(&self) -> Expectation<'_> {
+    pub(crate) fn expectation(&self) -> Expectation<'_> {
         Expectation {
             from: &self.from,
             to: &self.to,

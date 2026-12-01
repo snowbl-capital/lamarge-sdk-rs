@@ -4,18 +4,20 @@
 //! Aster signs `Message{msg}` where `msg` is a query string; a transfer between accounts signs
 //! it at chain 1666 (no such chain exists), approvals and withdrawals at BSC's 56.
 
-use std::ops::RangeInclusive;
+use std::{borrow::Cow, ops::RangeInclusive};
 
+use alloy_dyn_abi::{DynSolValue, TypedData};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::Eip712Domain;
+use serde_json::json;
 
-use super::eip712;
+use super::eip712::{self, Schema};
 use crate::{deployments, types::FillId};
 
 /// BSC: the chain of withdrawals and agent approvals.
-pub(crate) const CHAIN_ID: u64 = 56;
+pub const CHAIN_ID: u64 = 56;
 /// The chain id of transfers between accounts.
-pub(crate) const TRANSFER_CHAIN_ID: u64 = 1666;
+pub const TRANSFER_CHAIN_ID: u64 = 1666;
 /// The token Aster moves.
 pub(crate) const TOKEN: &str = "USDT";
 /// A take's transfer is signed while its nonce is at least this many seconds ahead.
@@ -28,6 +30,92 @@ const MICROS: i128 = 1_000_000;
 /// `AsterSignTransaction`, version 1, at `chain_id`, the zero address as contract.
 pub(crate) fn domain(chain_id: u64) -> Eip712Domain {
     eip712::domain("AsterSignTransaction", "1", chain_id, Some(Address::ZERO))
+}
+
+/// The primary type of a withdrawal.
+const WITHDRAWAL_PRIMARY: &str = "Action";
+/// A withdrawal's fields, in order: Aster's names, two with a space.
+const WITHDRAWAL_FIELDS: [(&str, &str); 8] = [
+    ("type", "string"),
+    ("destination", "address"),
+    ("destination Chain", "string"),
+    ("token", "string"),
+    ("amount", "string"),
+    ("fee", "string"),
+    ("nonce", "uint256"),
+    ("aster chain", "string"),
+];
+
+/// The domain of a withdrawal: `Aster`, version 1, at BSC's chain id, the zero address as
+/// contract.
+pub(crate) fn withdrawal_domain() -> Eip712Domain {
+    eip712::domain("Aster", "1", CHAIN_ID, Some(Address::ZERO))
+}
+
+/// A withdrawal from an Aster account to BSC (`Action`), as its owner signs it. An SDK-owned
+/// schema: its field names are no Rust identifiers for `sol!`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Withdrawal {
+    /// `type`: `Withdraw`.
+    pub(crate) kind: String,
+    pub(crate) destination: Address,
+    pub(crate) destination_chain: String,
+    pub(crate) token: String,
+    /// Decimal USDT, the fee included.
+    pub(crate) amount: String,
+    /// Decimal USDT, taken out of `amount`.
+    pub(crate) fee: String,
+    /// Microseconds.
+    pub(crate) nonce: U256,
+    pub(crate) aster_chain: String,
+}
+
+impl Withdrawal {
+    /// The payload a signer is given: these values under the withdrawal domain.
+    pub(crate) fn typed_data(&self) -> TypedData {
+        eip712::custom_typed(
+            withdrawal_domain(),
+            WITHDRAWAL_PRIMARY,
+            &WITHDRAWAL_FIELDS,
+            json!({
+                "type": self.kind,
+                "destination": format!("{:#x}", self.destination),
+                "destination Chain": self.destination_chain,
+                "token": self.token,
+                "amount": self.amount,
+                "fee": self.fee,
+                "nonce": self.nonce.to_string(),
+                "aster chain": self.aster_chain,
+            }),
+        )
+    }
+}
+
+impl Schema for Withdrawal {
+    const PRIMARY: &'static str = WITHDRAWAL_PRIMARY;
+
+    fn encode_type() -> Cow<'static, str> {
+        eip712::custom_encode_type(WITHDRAWAL_PRIMARY, &WITHDRAWAL_FIELDS)
+    }
+
+    fn decode(value: &DynSolValue) -> Option<Self> {
+        let (_, _, values) = value.as_custom_struct()?;
+        let [kind, destination, destination_chain, token, amount, fee, nonce, aster_chain] = values
+        else {
+            return None;
+        };
+        let text = |value: &DynSolValue| value.as_str().map(str::to_owned);
+        Some(Self {
+            kind: text(kind)?,
+            destination: destination.as_address()?,
+            destination_chain: text(destination_chain)?,
+            token: text(token)?,
+            amount: text(amount)?,
+            fee: text(fee)?,
+            nonce: nonce.as_uint()?.0,
+            aster_chain: text(aster_chain)?,
+        })
+    }
 }
 
 /// The values of `msg`'s `name=value` pairs, which must be exactly `names` in order.
@@ -57,7 +145,12 @@ pub(crate) fn parse_nonce(text: &str) -> Option<u64> {
 
 /// Whether a microsecond `nonce` is within `skew` seconds of `now` (Unix seconds), exactly.
 pub(crate) fn nonce_near(nonce: u64, now: i64, skew: i64) -> bool {
-    (i128::from(nonce) - i128::from(now) * MICROS).abs() <= i128::from(skew) * MICROS
+    nonce_near_micros(nonce, i128::from(now) * MICROS, skew)
+}
+
+/// Whether a microsecond `nonce` is within `skew` seconds of `now` (Unix microseconds), exactly.
+pub(crate) fn nonce_near_micros(nonce: u64, now: i128, skew: i64) -> bool {
+    (i128::from(nonce) - now).abs() <= i128::from(skew) * MICROS
 }
 
 /// The microsecond nonces a take's transfer may carry: far enough ahead for LaMarge to relay it,
@@ -71,20 +164,25 @@ pub(crate) fn transfer_nonce_window(now: i64, pay_by: i64) -> RangeInclusive<i12
 
 /// The `clientTranId` of a fill's transfer: its id in 32 lowercase hex digits. Aster moves
 /// nothing more for a repeated one.
-pub(crate) fn client_id(fill: FillId) -> String {
+pub fn client_id(fill: FillId) -> String {
     fill.as_uuid().simple().to_string()
 }
 
 /// A transfer between accounts, read from its `msg`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Transfer {
+#[non_exhaustive]
+pub struct Transfer {
     /// Base units (18 decimals).
-    pub(crate) amount: U256,
-    pub(crate) to: Address,
-    pub(crate) client_id: String,
-    /// Microseconds.
-    pub(crate) nonce: u64,
-    pub(crate) user: Address,
+    pub amount: U256,
+    /// The account paid (`toAddress`).
+    pub to: Address,
+    /// The transfer's id (`clientTranId`): Aster moves nothing more for a repeated one.
+    pub client_id: String,
+    /// The nonce, in Unix microseconds as Aster writes it (the TypeScript SDK's `nonce` is in
+    /// seconds).
+    pub nonce: u64,
+    /// The account paying.
+    pub user: Address,
 }
 
 /// Reads `asset=USDT&amount=…&toAddress=…&clientTranId=…&nonce=…&user=…`, nothing else.

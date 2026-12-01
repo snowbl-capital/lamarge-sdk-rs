@@ -28,9 +28,11 @@ enum Payload {
     Text(String),
 }
 
-/// A payload the checks verified for `signer`, signable until `not_after` (Unix seconds).
+/// A payload the checks verified for `signer`, signable until `not_after` (Unix seconds): what
+/// is signed is the payload the checks rebuilt from checked terms and pinned domains, never the
+/// server's JSON. Only the crate's checks make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Verified {
+pub struct Verified {
     payload: Payload,
     digest: B256,
     signer: Address,
@@ -63,14 +65,34 @@ impl Verified {
     }
 
     /// The hash the signature signs: the EIP-712 digest or the EIP-191 hash.
-    pub(crate) fn digest(&self) -> B256 {
+    pub fn digest(&self) -> B256 {
         self.digest
     }
 
     /// The latest moment, in Unix seconds, the checks allow signing.
-    #[cfg(test)]
-    pub(crate) fn not_after(&self) -> Option<i64> {
+    pub fn not_after(&self) -> Option<i64> {
         self.not_after
+    }
+
+    /// The address that must sign it.
+    pub fn signer(&self) -> Address {
+        self.signer
+    }
+
+    /// The EIP-712 typed data to sign, if it is typed data.
+    pub fn typed_data(&self) -> Option<&TypedData> {
+        match &self.payload {
+            Payload::Typed(typed) => Some(typed),
+            Payload::Text(_) => None,
+        }
+    }
+
+    /// The text to sign with `personal_sign` (EIP-191), if it is a text.
+    pub fn message(&self) -> Option<&str> {
+        match &self.payload {
+            Payload::Typed(_) => None,
+            Payload::Text(text) => Some(text),
+        }
     }
 
     fn in_time(&self, now: DateTime<Utc>) -> bool {
