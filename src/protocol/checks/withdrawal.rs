@@ -286,7 +286,7 @@ fn check_aster_withdrawal(
 }
 
 /// The most Aster charges for a withdrawal, in millionths of USDT: 2 USDT.
-const ASTER_MAX_FEE_UNITS: u32 = 2_000_000;
+pub(crate) const ASTER_MAX_FEE_UNITS: u32 = 2_000_000;
 
 /// The `sourceDex` a Hyperliquid transfer must sign: trade.xyz when asked, else the account
 /// mode's perps or spot. Another dex is refused.
@@ -298,7 +298,7 @@ fn source_dexes(dex: Option<&Dex>) -> Result<&'static [&'static str], Verificati
     }
 }
 
-fn positive(amount: Amount) -> Result<U256, VerificationError> {
+pub(crate) fn positive(amount: Amount) -> Result<U256, VerificationError> {
     let units = amount.get();
     if units.is_zero() { Err(differs(details::AMOUNT)) } else { Ok(units) }
 }

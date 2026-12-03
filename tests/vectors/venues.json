@@ -1,0 +1,436 @@
+{
+  "hyperliquid_withdrawal": {
+    "terms": {
+      "amount": "12500000",
+      "nonce": 1790000000000,
+      "source_dex": "xyz"
+    },
+    "typed_data": {
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "version",
+            "type": "string"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "HyperliquidTransaction:SendAsset": [
+          {
+            "name": "hyperliquidChain",
+            "type": "string"
+          },
+          {
+            "name": "destination",
+            "type": "string"
+          },
+          {
+            "name": "sourceDex",
+            "type": "string"
+          },
+          {
+            "name": "destinationDex",
+            "type": "string"
+          },
+          {
+            "name": "token",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "string"
+          },
+          {
+            "name": "fromSubAccount",
+            "type": "string"
+          },
+          {
+            "name": "nonce",
+            "type": "uint64"
+          }
+        ]
+      },
+      "primaryType": "HyperliquidTransaction:SendAsset",
+      "domain": {
+        "name": "HyperliquidSignTransaction",
+        "version": "1",
+        "chainId": 999,
+        "verifyingContract": "0x0000000000000000000000000000000000000000"
+      },
+      "message": {
+        "hyperliquidChain": "Mainnet",
+        "destination": "0x2000000000000000000000000000000000000000",
+        "sourceDex": "xyz",
+        "destinationDex": "spot",
+        "token": "USDC:0x6d1e7cde53ba9467b783cb7c530ce054",
+        "amount": "12.5",
+        "fromSubAccount": "",
+        "nonce": 1790000000000
+      }
+    },
+    "digest": "0x0b3492b2cbe027527047c8b2bb6c084bb0b38663ef4280af37b68ad52ad264c4"
+  },
+  "hyperliquid_send": {
+    "terms": {
+      "amount": "5250000",
+      "nonce": 1790000000123,
+      "source_dex": "spot",
+      "recipient": "0x9eaF8740074Be3D09b38d4698f7B54b288F50150"
+    },
+    "typed_data": {
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "version",
+            "type": "string"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "HyperliquidTransaction:SendAsset": [
+          {
+            "name": "hyperliquidChain",
+            "type": "string"
+          },
+          {
+            "name": "destination",
+            "type": "string"
+          },
+          {
+            "name": "sourceDex",
+            "type": "string"
+          },
+          {
+            "name": "destinationDex",
+            "type": "string"
+          },
+          {
+            "name": "token",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "string"
+          },
+          {
+            "name": "fromSubAccount",
+            "type": "string"
+          },
+          {
+            "name": "nonce",
+            "type": "uint64"
+          }
+        ]
+      },
+      "primaryType": "HyperliquidTransaction:SendAsset",
+      "domain": {
+        "name": "HyperliquidSignTransaction",
+        "version": "1",
+        "chainId": 999,
+        "verifyingContract": "0x0000000000000000000000000000000000000000"
+      },
+      "message": {
+        "hyperliquidChain": "Mainnet",
+        "destination": "0x9eaf8740074be3d09b38d4698f7b54b288f50150",
+        "sourceDex": "spot",
+        "destinationDex": "",
+        "token": "USDC:0x6d1e7cde53ba9467b783cb7c530ce054",
+        "amount": "5.25",
+        "fromSubAccount": "",
+        "nonce": 1790000000123
+      }
+    },
+    "digest": "0x2dc99372f72430a4830acd4f2e961abf62116698b6f8f9ef243a4f4977d41c47"
+  },
+  "polymarket_withdrawal": {
+    "terms": {
+      "account": "0x84026D3BefF123AAb7DFF957574D1362d6F880A5",
+      "recipient": "0x9eaF8740074Be3D09b38d4698f7B54b288F50150",
+      "amount": "10000000",
+      "salt": 77,
+      "ts": 1790000000
+    },
+    "typed_data": {
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "version",
+            "type": "string"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "Withdraw": [
+          {
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "name": "token",
+            "type": "address"
+          },
+          {
+            "name": "amount",
+            "type": "uint256"
+          },
+          {
+            "name": "fee",
+            "type": "uint256"
+          },
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "salt",
+            "type": "uint64"
+          },
+          {
+            "name": "ts",
+            "type": "uint64"
+          }
+        ]
+      },
+      "primaryType": "Withdraw",
+      "domain": {
+        "name": "Polymarket",
+        "version": "1",
+        "chainId": 137,
+        "verifyingContract": "0xdca4af75705dbb50f62437045aff9921947917d2"
+      },
+      "message": {
+        "account": "0x84026D3BefF123AAb7DFF957574D1362d6F880A5",
+        "token": "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB",
+        "amount": "10000000",
+        "fee": "0",
+        "to": "0x9eaF8740074Be3D09b38d4698f7B54b288F50150",
+        "salt": 77,
+        "ts": 1790000000
+      }
+    },
+    "digest": "0x9cd48da62724b6a7c598b6db1d83f087397b79d208fb9abd5fcd9bb282f78740"
+  },
+  "polymarket_send": {
+    "terms": {
+      "account": "0x84026D3BefF123AAb7DFF957574D1362d6F880A5",
+      "recipient": "0x9eaF8740074Be3D09b38d4698f7B54b288F50150",
+      "amount": "250500000",
+      "salt": 345678901,
+      "ts": 1790000000000
+    },
+    "typed_data": {
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "version",
+            "type": "string"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256"
+          }
+        ],
+        "Op": [
+          {
+            "name": "data",
+            "type": "bytes32"
+          },
+          {
+            "name": "salt",
+            "type": "uint64"
+          },
+          {
+            "name": "ts",
+            "type": "uint64"
+          }
+        ]
+      },
+      "primaryType": "Op",
+      "domain": {
+        "name": "Polymarket",
+        "version": "1",
+        "chainId": 137
+      },
+      "message": {
+        "data": "0xa8226ca04192c7313f5685883b9f382a2ce24bb7a032b1cec15bfe571b48ce55",
+        "salt": 345678901,
+        "ts": 1790000000000
+      },
+      "op": {
+        "type": "internalTransfer",
+        "args": {
+          "account": "0x84026D3BefF123AAb7DFF957574D1362d6F880A5",
+          "token": "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB",
+          "amount": "250.5",
+          "to": "0x9eaF8740074Be3D09b38d4698f7B54b288F50150"
+        }
+      }
+    },
+    "digest": "0x74afd6e4911bee2fa3672b3cbbe4f0b878e4f691f71c0f46a762aa692488471d"
+  },
+  "aster_withdrawal": {
+    "terms": {
+      "account": "0x84026D3BefF123AAb7DFF957574D1362d6F880A5",
+      "chain_id": 42161,
+      "amount": "10000000000000000000",
+      "fee": "500000000000000000",
+      "nonce": "1790000000000000"
+    },
+    "typed_data": {
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "version",
+            "type": "string"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "Action": [
+          {
+            "name": "type",
+            "type": "string"
+          },
+          {
+            "name": "destination",
+            "type": "address"
+          },
+          {
+            "name": "destination Chain",
+            "type": "string"
+          },
+          {
+            "name": "token",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "string"
+          },
+          {
+            "name": "fee",
+            "type": "string"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          },
+          {
+            "name": "aster chain",
+            "type": "string"
+          }
+        ]
+      },
+      "primaryType": "Action",
+      "domain": {
+        "name": "Aster",
+        "version": "1",
+        "chainId": 56,
+        "verifyingContract": "0x0000000000000000000000000000000000000000"
+      },
+      "message": {
+        "type": "Withdraw",
+        "destination": "0x84026d3beff123aab7dff957574d1362d6f880a5",
+        "destination Chain": "Arbitrum",
+        "token": "USDT",
+        "amount": "10.5",
+        "fee": "0.5",
+        "nonce": "1790000000000000",
+        "aster chain": "Mainnet"
+      }
+    },
+    "digest": "0x04176cd5deba192e85d2fb76c76d4dd9ba393826c09ffdeefdf75c38e73e00ff"
+  },
+  "aster_send": {
+    "terms": {
+      "account": "0x84026D3BefF123AAb7DFF957574D1362d6F880A5",
+      "recipient": "0x9eaF8740074Be3D09b38d4698f7B54b288F50150",
+      "amount": "1000001000000000000",
+      "id": "s0198f0a21c3d7e4f8a9b0c1d2e3f4a5b",
+      "nonce": "1790000055000000"
+    },
+    "typed_data": {
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "version",
+            "type": "string"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "Message": [
+          {
+            "name": "msg",
+            "type": "string"
+          }
+        ]
+      },
+      "primaryType": "Message",
+      "domain": {
+        "name": "AsterSignTransaction",
+        "version": "1",
+        "chainId": 1666,
+        "verifyingContract": "0x0000000000000000000000000000000000000000"
+      },
+      "message": {
+        "msg": "asset=USDT&amount=1.000001&toAddress=0x9eaF8740074Be3D09b38d4698f7B54b288F50150&clientTranId=s0198f0a21c3d7e4f8a9b0c1d2e3f4a5b&nonce=1790000055000000&user=0x84026D3BefF123AAb7DFF957574D1362d6F880A5"
+      }
+    },
+    "digest": "0x15a481df3224ecf0f8b6b851494d09236c37ee635bff1010a90dbaf375058954"
+  }
+}

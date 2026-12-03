@@ -40,9 +40,9 @@ pub(crate) fn domain(chain_id: u64) -> Eip712Domain {
 }
 
 /// The primary type of a withdrawal.
-const WITHDRAWAL_PRIMARY: &str = "Action";
+pub(crate) const WITHDRAWAL_PRIMARY: &str = "Action";
 /// A withdrawal's fields, in order: Aster's names, two with a space.
-const WITHDRAWAL_FIELDS: [(&str, &str); 8] = [
+pub(crate) const WITHDRAWAL_FIELDS: [(&str, &str); 8] = [
     ("type", "string"),
     ("destination", "address"),
     ("destination Chain", "string"),

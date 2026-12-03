@@ -11,9 +11,9 @@ use serde_json::json;
 use super::eip712::{self, Schema};
 
 /// The primary type's name.
-const PRIMARY: &str = "HyperliquidTransaction:SendAsset";
+pub(crate) const PRIMARY: &str = "HyperliquidTransaction:SendAsset";
 /// The primary type's fields, in order.
-const FIELDS: [(&str, &str); 8] = [
+pub(crate) const FIELDS: [(&str, &str); 8] = [
     ("hyperliquidChain", "string"),
     ("destination", "string"),
     ("sourceDex", "string"),
@@ -24,7 +24,7 @@ const FIELDS: [(&str, &str); 8] = [
     ("nonce", "uint64"),
 ];
 /// Hyperliquid accepts any signature chain; LaMarge uses HyperEVM's.
-const SIGNATURE_CHAIN_ID: u64 = 999;
+pub(crate) const SIGNATURE_CHAIN_ID: u64 = 999;
 
 /// Hyperliquid's signing domain: `HyperliquidSignTransaction`, version 1, chain 999, the zero
 /// address as contract.

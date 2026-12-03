@@ -4,6 +4,12 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- `protocol::venues`, as the TypeScript SDK's venue transfers: `hyperliquid_send_asset`, `polymarket_withdrawal`, `polymarket_send`, `aster_withdrawal` and `aster_send` build each venue's own transfer out of an account without LaMarge's server, paying the recipient their caller names (a contract wallet included), as typed data in JSON, the TypeScript SDK's shape (`tests/vectors/venues.json` holds the two equal, digests included). As in TypeScript, a salt, timestamp or Hyperliquid nonce is 2^53 − 1 at most, so a JSON number keeps it exactly. `read_venue_transfer(raw, venue)` reads one back as a `VenueTransfer` (`TransferKind`, account, recipient, chain id, amount, cost, `source_dex`, Aster's `clientTranId`, signing time), refusing any field, domain, token or chain the venue would not move as asked. `decimal_text` and `HYPERLIQUID_BRIDGE` are public.
+
 ## [0.8.0] - 2026-12-03
 
 ### Added
@@ -105,7 +111,8 @@ All notable changes to this crate are documented here. The format is based on [K
 - Features `aws-lc-rs` (default) and `ring` select the rustls provider.
 - `ClientBuilder::lighter_reads`: the SDK's reads of Lighter's public API go through the caller's `LighterReads`, from its address and within its rate budget.
 
-[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.9.0
 [0.8.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.8.0
 [0.7.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.7.0
 [0.6.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.6.0

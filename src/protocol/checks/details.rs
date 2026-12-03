@@ -222,6 +222,8 @@ pub(crate) const DESTINATION_DEX: &str = "destinationDex";
 pub(crate) const NONCE: &str = "nonce";
 /// A timestamp is not within a minute of the clock.
 pub(crate) const TS: &str = "ts";
+/// A Polymarket salt is larger than a JSON number keeps exactly.
+pub(crate) const SALT: &str = "salt";
 /// The withdrawal or operation leaves another account than the signer's.
 pub(crate) const ACCOUNT: &str = "account";
 /// The withdrawal or send goes to another address than asked.

@@ -35,7 +35,7 @@ fn signed(seconds: u64) -> i64 {
 }
 
 /// The first rule that does not hold, as a [`differs`] failure of its detail.
-fn differs_unless(
+pub(crate) fn differs_unless(
     rules: impl IntoIterator<Item = (bool, &'static str)>,
 ) -> Result<(), VerificationError> {
     rules.into_iter().find(|(ok, _)| !ok).map_or(Ok(()), |(_, detail)| Err(differs(detail)))

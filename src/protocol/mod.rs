@@ -23,6 +23,7 @@ pub(crate) mod poseidon;
 pub(crate) mod relay;
 pub(crate) mod signing;
 pub(crate) mod siwe;
+pub(crate) mod venues;
 
 pub use self::{
     aster::{
@@ -77,6 +78,11 @@ pub use self::{
     },
     signing::Verified,
     siwe::check_login_challenge,
+    venues::{
+        HYPERLIQUID_BRIDGE, TransferKind, VenueTransfer, aster_send, aster_withdrawal,
+        decimal_text, hyperliquid_send_asset, polymarket_send, polymarket_withdrawal,
+        read_venue_transfer,
+    },
 };
 pub use crate::{
     deployments::{

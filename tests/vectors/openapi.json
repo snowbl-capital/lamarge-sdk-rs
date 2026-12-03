@@ -7613,7 +7613,7 @@
           },
           "withdrawable": {
             "$ref": "#/components/schemas/Amount",
-            "description": "What may leave the margin to this chain now, its fee included."
+            "description": "What may leave the account to this chain now, its fee included, from its margin and Spot wallet together; LaMarge moves the Spot part to the margin before the withdrawal."
           },
           "fee": {
             "$ref": "#/components/schemas/Amount",
@@ -11143,7 +11143,7 @@
           },
           "observations_ready": {
             "type": "boolean",
-            "description": "No watcher error; watched block is the finalized head, read within 30 s; head within the chain's finality age; operator gas at least the chain minimum."
+            "description": "No watcher error; watched block is the finalized head, read within the idle page interval plus 30 s, or within 30 s once pages have failed for 30 s; head within the chain's finality age when read; operator gas at least the chain minimum."
           },
           "oldest_pending_seconds": {
             "type": [
