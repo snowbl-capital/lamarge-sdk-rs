@@ -4,6 +4,13 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
+### Added
+
+- `Session::withdraw` withdraws from Aster to the signer (`VenueId::Aster`, `WithdrawTo::Signer`), on BSC or on the chain `WithdrawalRequest::chain` names (42161 Arbitrum, 1 Ethereum). It checks the prepared `Action` (that chain, Aster's fee at most 2 USDT on top of the amount), signs and journals it, then relays it in an envelope the session signs too, fresh at each submission (the server ignores it on an exact retry it recorded).
+- `Withdrawals::chains(venue)` (`GET /v1/withdrawals/chains`): the chains the session's Aster account can withdraw to, each with what may leave its margin there and Aster's fee (`WithdrawalChains`, `WithdrawalChain`). Aster limits each chain on its own. `protocol::check_withdrawal` still accepts only BSC.
+
 ## [0.7.0] - 2026-12-01
 
 ### Changed
@@ -98,7 +105,8 @@ All notable changes to this crate are documented here. The format is based on [K
 - Features `aws-lc-rs` (default) and `ring` select the rustls provider.
 - `ClientBuilder::lighter_reads`: the SDK's reads of Lighter's public API go through the caller's `LighterReads`, from its address and within its rate budget.
 
-[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.8.0
 [0.7.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.7.0
 [0.6.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.6.0
 [0.5.1]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.5.1

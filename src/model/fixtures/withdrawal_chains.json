@@ -1,0 +1,7 @@
+{
+  "venue": "aster",
+  "chains": [
+    {"chain_id": 56, "name": "BSC", "withdrawable": "5000000000000000000", "fee": "110000000000000000"},
+    {"chain_id": 42161, "name": "Arbitrum", "withdrawable": "60000000000000000000", "fee": "510000000000000000"}
+  ]
+}

@@ -67,6 +67,32 @@ fn aster_send(user: Address, recipient: Address) -> Value {
     typed
 }
 
+/// An Aster withdrawal of 10 USDT after its 0.51 fee from `owner` to itself on `chain`, its
+/// nonce [`NOW`], signed at BSC's chain id.
+fn aster_withdrawal(owner: Address, chain: &str) -> Value {
+    json!({
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"}, {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"}, {"name": "verifyingContract", "type": "address"},
+            ],
+            "Action": [
+                {"name": "type", "type": "string"}, {"name": "destination", "type": "address"},
+                {"name": "destination Chain", "type": "string"}, {"name": "token", "type": "string"},
+                {"name": "amount", "type": "string"}, {"name": "fee", "type": "string"},
+                {"name": "nonce", "type": "uint256"}, {"name": "aster chain", "type": "string"},
+            ],
+        },
+        "primaryType": "Action",
+        "domain": {"name": "Aster", "version": "1", "chainId": 56, "verifyingContract": Address::ZERO},
+        "message": {
+            "type": "Withdraw", "destination": format!("{owner:#x}"), "destination Chain": chain,
+            "token": "USDT", "amount": "10.51", "fee": "0.51", "nonce": (NOW * 1_000_000).to_string(),
+            "aster chain": "Mainnet",
+        },
+    })
+}
+
 /// The server's record of a withdrawal on `venue` in `state`.
 fn withdrawal(venue: &str, kind: &str, state: &str) -> Value {
     let mut row = fixture("transfer_page/data/0/withdrawal");
@@ -381,7 +407,9 @@ async fn unsupported_withdrawals_fail_before_any_request() {
     let unsupported = Some(VerificationKind::Unsupported);
     let cases = [
         (request("x", VenueId::Gmx, 1, WithdrawTo::Signer), unsupported),
-        (request("x", VenueId::Aster, 1, WithdrawTo::Signer), unsupported),
+        (request("x", VenueId::Aster, 1, WithdrawTo::Signer).chain(137), None),
+        (request("x", VenueId::Polymarket, 1, WithdrawTo::Signer).chain(56), None),
+        (request("x", VenueId::Aster, 1, WithdrawTo::Account(MAKER)).chain(56), None),
         (request("x", VenueId::Lighter, 1, WithdrawTo::Account(MAKER)), unsupported),
         (request("x", VenueId::Hyperliquid, 1, WithdrawTo::VenueWallet(VENUE_WALLET)), None),
         (request("x", VenueId::Hyperliquid, 1, WithdrawTo::Account(owner)), None),
@@ -442,4 +470,75 @@ async fn a_standard_hyperliquid_account_withdraws_from_trade_xyz_as_asked() {
     // Only Hyperliquid has a trade.xyz balance, refused before any request.
     let elsewhere = request("xyz-pm", VenueId::Polymarket, 1, WithdrawTo::Signer).dex(Dex::Xyz);
     assert!(matches!(session.withdraw(&elsewhere).await, Err(Error::InvalidRequest(_))));
+}
+
+/// Aster limits each chain on its own: the withdrawal goes to the chain asked, then the session
+/// signs the envelope Aster relays it in, at BSC's chain id, fresh at each submission.
+#[tokio::test]
+async fn an_aster_withdrawal_goes_to_the_chain_asked_in_the_accounts_own_envelope() {
+    let journal = Journal::new(MemoryStore::new());
+    let answer = ok(withdrawal("aster", "withdrawal", "relayed"));
+    let (harness, session) = withdrawer(journal, &[VENUE_WALLET], None, vec![answer]).await;
+    let owner = harness.address();
+    let typed = aster_withdrawal(owner, "Arbitrum");
+    harness.mount("POST", PREPARE, vec![ok(json!({"typed_data": typed}))]).await;
+    let request = request("w-as", VenueId::Aster, 10 * USDT, WithdrawTo::Signer).chain(42161);
+    let result = session.withdraw(&request).await.unwrap();
+    assert_eq!(result.state, WithdrawalState::Relayed);
+    assert_eq!(
+        harness.bodies("POST", PREPARE).await,
+        [
+            json!({"venue": "aster", "amount": (10 * USDT).to_string(), "to": "signer", "chain_id": 42161})
+        ]
+    );
+    let submitted = &harness.bodies("POST", SUBMIT).await[0];
+    assert_eq!(signer_of(submitted, &digest(&typed)), owner);
+    let envelope = &submitted["envelope"];
+    let nonce = (NOW * 1_000_000).to_string();
+    assert_eq!(envelope["nonce"], nonce);
+    let account = owner.to_checksum(None);
+    let msg = format!(
+        "chainId=42161&asset=USDT&amount=10.51&fee=0.51&receiver={account}&userNonce={nonce}&userSignature={}&signatureChainId=56&nonce={nonce}&user={account}&signer={account}",
+        submitted["signature"].as_str().unwrap(),
+    );
+    let request_typed = serde_json::to_value(crate::protocol::aster_request(&msg, 56)).unwrap();
+    assert_eq!(signer_of(envelope, &digest(&request_typed)), owner);
+    assert_eq!(harness.flow_signatures(), 2);
+    assert_eq!(session.withdraw(&request).await.unwrap(), result);
+    assert_eq!(count(&harness, "POST", SUBMIT).await, 1);
+}
+
+#[tokio::test]
+async fn an_aster_withdrawal_prepared_to_another_chain_signs_nothing() {
+    let journal = Journal::new(MemoryStore::new());
+    let (harness, session) = withdrawer(journal, &[VENUE_WALLET], None, vec![]).await;
+    let typed = aster_withdrawal(harness.address(), "BSC");
+    harness.mount("POST", PREPARE, vec![ok(json!({"typed_data": typed}))]).await;
+    let request = request("w-ab", VenueId::Aster, 10 * USDT, WithdrawTo::Signer).chain(42161);
+    match session.withdraw(&request).await.unwrap_err() {
+        Error::Verification(error) => assert_eq!(error.kind, VerificationKind::Differs),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(harness.flow_signatures(), 0);
+    assert_eq!(count(&harness, "POST", SUBMIT).await, 0);
+}
+
+/// A resumed Aster withdrawal is submitted again with the same signature in a fresh envelope:
+/// one the server already recorded ignores it, one it never saw needs it.
+#[tokio::test]
+async fn a_saved_aster_withdrawal_is_submitted_again_in_a_fresh_envelope() {
+    let answers =
+        vec![ResponseTemplate::new(503), ok(withdrawal("aster", "withdrawal", "relayed"))];
+    let journal = Journal::new(MemoryStore::new());
+    let (harness, session) = withdrawer(journal, &[VENUE_WALLET], None, answers).await;
+    let typed = aster_withdrawal(harness.address(), "BSC");
+    harness.mount("POST", PREPARE, vec![ok(json!({"typed_data": typed}))]).await;
+    let request = request("w-ar", VenueId::Aster, 10 * USDT, WithdrawTo::Signer);
+    assert_eq!(session.withdraw(&request).await.unwrap_err().status(), Some(503));
+    assert_eq!(session.withdraw(&request).await.unwrap().state, WithdrawalState::Relayed);
+    let submitted = harness.bodies("POST", SUBMIT).await;
+    assert_eq!(submitted.len(), 2);
+    assert_eq!(submitted[0]["signature"], submitted[1]["signature"]);
+    assert!(submitted.iter().all(|body| body["envelope"]["nonce"].is_string()));
+    assert_eq!((harness.flow_signatures(), count(&harness, "POST", PREPARE).await), (3, 1));
 }

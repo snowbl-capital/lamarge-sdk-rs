@@ -259,6 +259,7 @@ ops! {
             .retried()
             .secret();
     PREPARE_WITHDRAWAL = Op::post("postWithdrawalPrepare", "/v1/withdrawals/prepare", Session);
+    GET_WITHDRAWAL_CHAINS = Op::get("getWithdrawalChains", "/v1/withdrawals/chains", Session);
     SUBMIT_WITHDRAWAL = Op::post("postWithdrawal", "/v1/withdrawals", Session).retried();
 
     // Moves and bridges. A move is idempotent by its `client_move_id`, its close by its terms, a

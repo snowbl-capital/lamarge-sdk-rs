@@ -44,7 +44,7 @@ pub fn check_withdrawal(
         if dex.is_some() {
             return Err(differs(details::VENUE));
         }
-        check_aster_withdrawal(raw, signer, destination, positive(amount)?, at)
+        check_aster_withdrawal(raw, signer, destination, positive(amount)?, at, aster::CHAIN_ID)
     } else {
         check_margin_withdrawal(raw, venue, signer, destination, amount, at, dex)
     }
@@ -234,15 +234,29 @@ pub(crate) fn margin_withdrawal_cost(
     Ok(Amount::new(units))
 }
 
-/// Aster's withdrawal to `signer`'s own address on BSC of `amount` after its fee: an `Action`
-/// in Aster's withdrawal domain, USDT from Aster's mainnet, its fee 2 USDT at most, its nonce
-/// within a minute of `at`.
+/// An Aster withdrawal of exactly `amount` after its fee to `signer`'s own address on withdrawal
+/// chain `chain_id` (`Session::withdraw`'s), signed at `at`.
+pub(crate) fn check_aster_margin_withdrawal(
+    raw: &Value,
+    signer: Address,
+    amount: Amount,
+    at: DateTime<Utc>,
+    chain_id: u64,
+) -> Result<Verified, VerificationError> {
+    check_aster_withdrawal(raw, signer, signer, positive(amount)?, at, chain_id)
+}
+
+/// Aster's withdrawal to `signer`'s own address on `chain_id` of `amount` after its fee: an
+/// `Action` in Aster's withdrawal domain (BSC's chain id whatever the chain), its
+/// `destination Chain` that chain's name, USDT from Aster's mainnet, its fee 2 USDT at most, its
+/// nonce within a minute of `at`.
 fn check_aster_withdrawal(
     raw: &Value,
     signer: Address,
     destination: Address,
     amount: U256,
     at: DateTime<Utc>,
+    chain_id: u64,
 ) -> Result<Verified, VerificationError> {
     let domain = aster::withdrawal_domain();
     let parsed = eip712::parse_in::<aster::Withdrawal>(raw, &domain)?;
@@ -254,7 +268,10 @@ fn check_aster_withdrawal(
     differs_unless([
         (destination == signer && withdrawal.destination == signer, details::DESTINATION),
         (withdrawal.kind == "Withdraw", details::TYPE),
-        (withdrawal.destination_chain == "BSC", details::DESTINATION_CHAIN),
+        (
+            aster::withdraw_chain_name(chain_id) == Some(withdrawal.destination_chain.as_str()),
+            details::DESTINATION_CHAIN,
+        ),
         (withdrawal.token == aster::TOKEN, details::TOKEN),
         (withdrawal.aster_chain == "Mainnet", details::ASTER_CHAIN),
         (fee.is_some_and(|fee| fee <= max_fee), details::FEE),

@@ -5107,7 +5107,7 @@
           "Withdrawals"
         ],
         "summary": "Prepare a withdrawal or a send",
-        "description": "Polymarket, Hyperliquid and Aster only ([margin transfers](/how-it-works#margin-transfers)); relay within ten minutes. `VALIDATION_ERROR` when `amount`, with the venue fee and a Hyperliquid withdrawal's `withdrawal_reserve`, exceeds a fresh read of the withdrawable balance less what left the account since, or for a send (`to: account`) to your own address, venue wallet or deposit address, to no Polymarket Perps account, or, on Hyperliquid, to anything but a user or sub-account in mode `default`, `disabled`, `dexAbstraction`, `unifiedAccount` or `portfolioMargin` without code on HyperEVM. `STATE_CONFLICT` while a withdrawal or send on the venue is `queued`, `submitting` or `unknown`.",
+        "description": "Polymarket, Hyperliquid and Aster only ([margin transfers](/how-it-works#margin-transfers)); relay within ten minutes. `VALIDATION_ERROR` when `amount`, with the venue fee and a Hyperliquid withdrawal's `withdrawal_reserve`, exceeds a fresh read of the withdrawable balance less what left the account since, when an Aster withdrawal with its fee exceeds a fresh read of its chain's `withdrawable` (`GET /v1/withdrawals/chains`), or for a send (`to: account`) to your own address, venue wallet or deposit address, to no Polymarket Perps account, or, on Hyperliquid, to anything but a user or sub-account in mode `default`, `disabled`, `dexAbstraction`, `unifiedAccount` or `portfolioMargin` without code on HyperEVM. `STATE_CONFLICT` while a withdrawal or send on the venue is `queued`, `submitting` or `unknown`.",
         "operationId": "postWithdrawalPrepare",
         "security": [
           {
@@ -5152,6 +5152,10 @@
                       "xyz"
                     ],
                     "description": "Hyperliquid, a standard account: its trade.xyz balance pays the withdrawal or send instead of its perps. A unified account's one balance includes it: `VALIDATION_ERROR`."
+                  },
+                  "chain_id": {
+                    "type": "integer",
+                    "description": "An Aster withdrawal (`to: signer`) only: the chain it arrives on, a `chain_id` of `GET /v1/withdrawals/chains` (56 BSC, 42161 Arbitrum, 1 Ethereum), each with its own limit and fee at Aster; BSC when absent. Its `destination Chain` names it; it is signed at BSC's chain id whatever the chain."
                   }
                 },
                 "additionalProperties": false
@@ -5196,6 +5200,56 @@
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/AccountNotLinked"
+          },
+          "502": {
+            "$ref": "#/components/responses/VenueUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/withdrawals/chains": {
+      "get": {
+        "tags": [
+          "Withdrawals"
+        ],
+        "summary": "List withdrawal chains",
+        "description": "Aster only: the chains the linked account can withdraw to, read from Aster now. Each chain has its own limit, so a withdrawal refused on one may still fit another (`chain_id` in `POST /v1/withdrawals/prepare`).",
+        "operationId": "getWithdrawalChains",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "venue",
+            "in": "query",
+            "required": true,
+            "description": "`aster`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account's withdrawal chains.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WithdrawalChains"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
           },
           "422": {
             "$ref": "#/components/responses/AccountNotLinked"
@@ -7523,6 +7577,50 @@
           }
         }
       },
+      "WithdrawalChains": {
+        "type": "object",
+        "required": [
+          "venue",
+          "chains"
+        ],
+        "properties": {
+          "venue": {
+            "$ref": "#/components/schemas/VenueId"
+          },
+          "chains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WithdrawalChain"
+            }
+          }
+        }
+      },
+      "WithdrawalChain": {
+        "type": "object",
+        "required": [
+          "chain_id",
+          "name",
+          "withdrawable",
+          "fee"
+        ],
+        "properties": {
+          "chain_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string",
+            "description": "The withdrawal's `destination Chain`."
+          },
+          "withdrawable": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "What may leave the margin to this chain now, its fee included."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "Aster's fee to this chain, taken out of the signed amount."
+          }
+        }
+      },
       "MarginMoveSpec": {
         "type": "object",
         "required": [
@@ -7547,7 +7645,7 @@
           "fixed": {
             "type": "object",
             "additionalProperties": true,
-            "description": "Fields every transfer signs with these values; addresses compare case-insensitively. Fields that vary: amount, nonce or salt and time; Hyperliquid `sourceDex`; Polymarket `account` (your signer) and `to` (`venue_wallet`, signer or deposit address per destination); Aster `destination` (your signer) and `fee`."
+            "description": "Fields every transfer signs with these values; addresses compare case-insensitively. Fields that vary: amount, nonce or salt and time; Hyperliquid `sourceDex`; Polymarket `account` (your signer) and `to` (`venue_wallet`, signer or deposit address per destination); Aster `destination` (your signer), `destination Chain` (a chain's `name` from `GET /v1/withdrawals/chains`) and `fee`."
           },
           "amount": {
             "type": "string",

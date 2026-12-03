@@ -86,5 +86,29 @@ pub struct WithdrawalHistoryRow {
     pub revision: Revision,
 }
 
+/// One chain an Aster withdrawal may go to, with its own limit (`GET /v1/withdrawals/chains`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WithdrawalChain {
+    /// The chain id `POST /v1/withdrawals/prepare` takes as `chain_id`.
+    pub chain_id: u64,
+    /// The withdrawal's `destination Chain`: `BSC`, `Arbitrum` or `ETH`.
+    pub name: String,
+    /// What may leave the margin to this chain now, its fee included, in Aster base units.
+    pub withdrawable: Amount,
+    /// Aster's fee to this chain, taken out of the signed amount.
+    pub fee: Amount,
+}
+
+/// The chains a venue's withdrawals may go to, read from the venue now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WithdrawalChains {
+    /// The venue (Aster).
+    pub venue: VenueId,
+    /// Each chain with its own limit and fee.
+    pub chains: Vec<WithdrawalChain>,
+}
+
 #[cfg(test)]
 mod tests;

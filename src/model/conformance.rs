@@ -242,6 +242,8 @@ fn taker_cases() -> Vec<Case> {
         // Withdrawals.
         Withdrawal: ["Withdrawal"] "transfer_page/data/0/withdrawal",
         Page<WithdrawalHistoryRow>: ["WithdrawalHistoryPage"] "withdrawal_history_page",
+        WithdrawalChains: ["WithdrawalChains"] "withdrawal_chains",
+        WithdrawalChain: ["WithdrawalChain"] "withdrawal_chains/chains/0",
         // Moves and bridges.
         MoveQuote: ["MoveQuote"] "move_quote",
         LamargePart: ["MoveQuote.lamarge"] "move_quote/lamarge",

@@ -14,8 +14,15 @@ use serde_json::json;
 use super::eip712::{self, Schema};
 use crate::{deployments, types::FillId};
 
-/// BSC: the chain of withdrawals and agent approvals.
+/// BSC: the signing chain of withdrawals and agent approvals, and the default withdrawal chain.
 pub const CHAIN_ID: u64 = 56;
+/// The chains a withdrawal may go to, as (chain id, Aster's name in `destination Chain`).
+pub(crate) const WITHDRAW_CHAINS: [(u64, &str); 3] = [(56, "BSC"), (42161, "Arbitrum"), (1, "ETH")];
+
+/// Aster's name of withdrawal chain `chain_id`.
+pub(crate) fn withdraw_chain_name(chain_id: u64) -> Option<&'static str> {
+    WITHDRAW_CHAINS.iter().find(|(id, _)| *id == chain_id).map(|(_, name)| *name)
+}
 /// The chain id of transfers between accounts.
 pub const TRANSFER_CHAIN_ID: u64 = 1666;
 /// The token Aster moves.
