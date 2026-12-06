@@ -25,8 +25,8 @@ pub(crate) fn lighter_transfer(
 }
 
 /// The envelope Aster relays a checked withdrawal in, for its account `signer` to sign second:
-/// `Message{msg}` at BSC's chain id, `msg` the withdrawal's chain and fields with its `signature`,
-/// `signatureChainId`, then `nonce` (microseconds, now: Aster takes it within a minute) and the
+/// `Message{msg}` at the withdrawal's chain id, `msg` that chain and the fields with its
+/// `signature`, `signatureChainId` (that chain again, the id its `Action` is signed at), then `nonce` (microseconds, now: Aster takes it within a minute) and the
 /// account as both `user` and `signer`.
 pub(crate) fn aster_withdrawal_envelope(
     typed: &serde_json::Value,
@@ -34,15 +34,13 @@ pub(crate) fn aster_withdrawal_envelope(
     nonce: u64,
     signer: Address,
 ) -> Result<Verified, VerificationError> {
-    let parsed = eip712::parse_in::<aster::Withdrawal>(typed, &aster::withdrawal_domain())?;
+    let parsed = aster::parse_withdrawal(typed)?;
     let withdrawal = &parsed.message;
-    let chain_id = aster::WITHDRAW_CHAINS
-        .iter()
-        .find(|(_, name)| *name == withdrawal.destination_chain)
-        .map(|(id, _)| *id)
-        .ok_or(crate::protocol::checks::details::differs(
+    let chain_id = aster::withdraw_chain_id(&withdrawal.destination_chain).ok_or(
+        crate::protocol::checks::details::differs(
             crate::protocol::checks::details::DESTINATION_CHAIN,
-        ))?;
+        ),
+    )?;
     let account = withdrawal.destination.to_checksum(None);
     let signature = serde_json::to_value(signature)
         .ok()
@@ -50,14 +48,10 @@ pub(crate) fn aster_withdrawal_envelope(
         .unwrap_or_default();
     let msg = format!(
         "chainId={chain_id}&asset={}&amount={}&fee={}&receiver={account}&userNonce={}&userSignature={signature}&signatureChainId={}&nonce={nonce}&user={account}&signer={account}",
-        withdrawal.token,
-        withdrawal.amount,
-        withdrawal.fee,
-        withdrawal.nonce,
-        aster::CHAIN_ID,
+        withdrawal.token, withdrawal.amount, withdrawal.fee, withdrawal.nonce, chain_id,
     );
     let message = eip712::Message { msg };
-    let domain = aster::domain(aster::CHAIN_ID);
+    let domain = aster::domain(chain_id);
     let digest = message.eip712_signing_hash(&domain);
     Verified::typed(eip712::typed(&message, domain), digest, signer, None)
 }

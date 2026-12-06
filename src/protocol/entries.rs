@@ -236,13 +236,13 @@ pub fn check_transfer(
 }
 
 /// Checks an Aster request (`Message{msg}` in Aster's signing domain at `chain_id`: its
-/// transfers' chain, or BSC's for agent approvals and withdrawals) and returns its `msg`.
+/// transfers' chain, BSC's for agent approvals, a withdrawal's own chain for its envelope) and returns its `msg`.
 pub fn check_aster_request(typed: &Value, chain_id: u64) -> Result<String, VerificationError> {
     Ok(eip712::parse_in::<Message>(typed, &aster::domain(chain_id))?.message.msg)
 }
 
-/// `Message{msg}` in Aster's signing domain at `chain_id`: its transfers' chain, or BSC's for
-/// agent approvals and withdrawals.
+/// `Message{msg}` in Aster's signing domain at `chain_id`: its transfers' chain, BSC's for
+/// agent approvals, a withdrawal's own chain for its envelope.
 pub fn aster_request(msg: &str, chain_id: u64) -> TypedData {
     eip712::typed(&Message { msg: msg.to_owned() }, aster::domain(chain_id))
 }

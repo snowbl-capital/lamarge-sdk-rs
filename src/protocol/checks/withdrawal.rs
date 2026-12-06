@@ -208,7 +208,7 @@ pub fn withdrawal_cost(raw: &Value, venue: &VenueId) -> Result<Amount, Verificat
     if *venue != VenueId::Aster {
         return margin_withdrawal_cost(raw, venue);
     }
-    let parsed = eip712::parse_in::<aster::Withdrawal>(raw, &aster::withdrawal_domain())?;
+    let parsed = aster::parse_withdrawal(raw)?;
     let decimals = deployments::ASTER.decimals;
     let amount = deployments::decimal_units(&parsed.message.amount, decimals);
     let fee = deployments::decimal_units(&parsed.message.fee, decimals);
@@ -247,8 +247,8 @@ pub(crate) fn check_aster_margin_withdrawal(
 }
 
 /// Aster's withdrawal to `signer`'s own address on `chain_id` of `amount` after its fee: an
-/// `Action` in Aster's withdrawal domain (BSC's chain id whatever the chain), its
-/// `destination Chain` that chain's name, USDT from Aster's mainnet, its fee 2 USDT at most, its
+/// `Action` in Aster's withdrawal domain at that chain's id, its `destination Chain` that
+/// chain's name, USDT from Aster's mainnet, its fee 2 USDT at most, its
 /// nonce within a minute of `at`.
 fn check_aster_withdrawal(
     raw: &Value,
@@ -258,8 +258,7 @@ fn check_aster_withdrawal(
     at: DateTime<Utc>,
     chain_id: u64,
 ) -> Result<Verified, VerificationError> {
-    let domain = aster::withdrawal_domain();
-    let parsed = eip712::parse_in::<aster::Withdrawal>(raw, &domain)?;
+    let parsed = aster::parse_withdrawal(raw)?;
     let withdrawal = &parsed.message;
     let decimals = deployments::ASTER.decimals;
     let fee = deployments::decimal_units(&withdrawal.fee, decimals);

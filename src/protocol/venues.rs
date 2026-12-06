@@ -231,12 +231,8 @@ fn read_aster_send(raw: &Value) -> Result<VenueTransfer, VerificationError> {
 }
 
 fn read_aster_withdrawal(raw: &Value) -> Result<VenueTransfer, VerificationError> {
-    let withdrawal =
-        eip712::parse_in::<aster::Withdrawal>(raw, &aster::withdrawal_domain())?.message;
-    let chain_id = aster::WITHDRAW_CHAINS
-        .iter()
-        .find(|(_, name)| *name == withdrawal.destination_chain)
-        .map(|(id, _)| *id);
+    let withdrawal = aster::parse_withdrawal(raw)?.message;
+    let chain_id = aster::withdraw_chain_id(&withdrawal.destination_chain);
     let decimals = deployments::ASTER.decimals;
     let fee = deployments::decimal_units(&withdrawal.fee, decimals);
     let cost = deployments::decimal_units(&withdrawal.amount, decimals);
@@ -414,7 +410,7 @@ pub fn aster_withdrawal(
         "nonce": withdrawal.nonce.to_string(),
         "aster chain": withdrawal.aster_chain,
     });
-    let domain = domain_json("Aster", aster::CHAIN_ID, Some(Address::ZERO));
+    let domain = domain_json("Aster", chain_id, Some(Address::ZERO));
     Ok(typed_json(&domain, aster::WITHDRAWAL_PRIMARY, &aster::WITHDRAWAL_FIELDS, &message))
 }
 

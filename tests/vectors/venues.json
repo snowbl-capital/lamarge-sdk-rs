@@ -369,7 +369,7 @@
       "domain": {
         "name": "Aster",
         "version": "1",
-        "chainId": 56,
+        "chainId": 42161,
         "verifyingContract": "0x0000000000000000000000000000000000000000"
       },
       "message": {
@@ -383,7 +383,7 @@
         "aster chain": "Mainnet"
       }
     },
-    "digest": "0x04176cd5deba192e85d2fb76c76d4dd9ba393826c09ffdeefdf75c38e73e00ff"
+    "digest": "0x12afe5fb49ca39fa9f4029812debaa43e2bdaee25663e57b123afa7d7cd0ce2f"
   },
   "aster_send": {
     "terms": {

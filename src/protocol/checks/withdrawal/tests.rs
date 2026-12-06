@@ -344,6 +344,7 @@ const USDT: u128 = 1_000_000_000_000_000_000;
 
 /// `aster.test.ts`'s Aster withdrawal of 10 USDT after a 0.11 USDT fee, by [`OWNER`] at [`NOW`],
 /// its message's `patch` fields replaced.
+/// Signed at the id of the chain it names, as Aster takes it.
 fn action(patch: &Value) -> Value {
     let mut message = json!({
         "type": "Withdraw", "destination": OWNER, "destination Chain": "BSC", "token": "USDT",
@@ -353,6 +354,10 @@ fn action(patch: &Value) -> Value {
     for (name, value) in patch.as_object().unwrap() {
         message[name] = value.clone();
     }
+    let chain_id = message["destination Chain"]
+        .as_str()
+        .and_then(aster::withdraw_chain_id)
+        .unwrap_or(aster::CHAIN_ID);
     json!({
         "types": {
             "EIP712Domain": [
@@ -369,7 +374,7 @@ fn action(patch: &Value) -> Value {
         },
         "primaryType": "Action",
         "domain": {
-            "name": "Aster", "version": "1", "chainId": 56,
+            "name": "Aster", "version": "1", "chainId": chain_id,
             "verifyingContract": "0x0000000000000000000000000000000000000000",
         },
         "message": message,
@@ -412,6 +417,18 @@ fn an_aster_withdrawal_is_pinned_to_the_account_bsc_usdt_a_bounded_fee_and_a_fre
     }
     let elsewhere = edited(action(&json!({})), |raw| raw["domain"]["chainId"] = json!(42161));
     assert!(aster_withdraw(&elsewhere, OWNER, ten).is_err());
+    // Aster refuses a withdrawal to Ethereum signed at BSC's chain id.
+    let to_ethereum = action(&json!({"destination Chain": "ETH"}));
+    assert!(
+        check_aster_margin_withdrawal(&to_ethereum, OWNER, units(ten), fixtures::now(), 1).is_ok()
+    );
+    let at_bsc = edited(to_ethereum, |raw| raw["domain"]["chainId"] = json!(56));
+    assert_eq!(
+        check_aster_margin_withdrawal(&at_bsc, OWNER, units(ten), fixtures::now(), 1)
+            .unwrap_err()
+            .detail,
+        details::DOMAIN
+    );
     assert_eq!(
         aster_withdraw(&action(&json!({})), OTHER, ten).unwrap_err().detail,
         details::DESTINATION

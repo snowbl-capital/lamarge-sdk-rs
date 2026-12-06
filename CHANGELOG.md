@@ -4,6 +4,12 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-07
+
+### Fixed
+
+- An Aster withdrawal to Arbitrum or Ethereum is signed at that chain's id, as is its envelope (`signatureChainId` included): signed at BSC's, Aster refused each one to Ethereum as an invalid signature. `Session::withdraw`, `protocol::venues::aster_withdrawal` and `read_venue_transfer` follow the chain. A withdrawal to BSC is unchanged.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

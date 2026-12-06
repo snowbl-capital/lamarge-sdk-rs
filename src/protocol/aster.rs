@@ -2,19 +2,23 @@
 //! Aster's signing domain.
 //!
 //! Aster signs `Message{msg}` where `msg` is a query string; a transfer between accounts signs
-//! it at chain 1666 (no such chain exists), approvals and withdrawals at BSC's 56.
+//! it at chain 1666 (no such chain exists), approvals at BSC's 56, withdrawals at their
+//! destination chain's id.
 
 use std::{borrow::Cow, ops::RangeInclusive};
 
 use alloy_dyn_abi::{DynSolValue, TypedData};
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::Eip712Domain;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::eip712::{self, Schema};
-use crate::{deployments, types::FillId};
+use super::{
+    checks::details::{self, differs},
+    eip712::{self, Parsed, Schema},
+};
+use crate::{deployments, error::VerificationError, types::FillId};
 
-/// BSC: the signing chain of withdrawals and agent approvals, and the default withdrawal chain.
+/// BSC: the signing chain of agent approvals, and the default withdrawal chain.
 pub const CHAIN_ID: u64 = 56;
 /// The chains a withdrawal may go to, as (chain id, Aster's name in `destination Chain`).
 pub(crate) const WITHDRAW_CHAINS: [(u64, &str); 3] = [(56, "BSC"), (42161, "Arbitrum"), (1, "ETH")];
@@ -22,6 +26,11 @@ pub(crate) const WITHDRAW_CHAINS: [(u64, &str); 3] = [(56, "BSC"), (42161, "Arbi
 /// Aster's name of withdrawal chain `chain_id`.
 pub(crate) fn withdraw_chain_name(chain_id: u64) -> Option<&'static str> {
     WITHDRAW_CHAINS.iter().find(|(id, _)| *id == chain_id).map(|(_, name)| *name)
+}
+
+/// The chain id of the withdrawal chain Aster names `name`.
+pub(crate) fn withdraw_chain_id(name: &str) -> Option<u64> {
+    WITHDRAW_CHAINS.iter().find(|(_, chain)| *chain == name).map(|(id, _)| *id)
 }
 /// The chain id of transfers between accounts.
 pub const TRANSFER_CHAIN_ID: u64 = 1666;
@@ -53,14 +62,23 @@ pub(crate) const WITHDRAWAL_FIELDS: [(&str, &str); 8] = [
     ("aster chain", "string"),
 ];
 
-/// The domain of a withdrawal: `Aster`, version 1, at BSC's chain id, the zero address as
-/// contract.
-pub(crate) fn withdrawal_domain() -> Eip712Domain {
-    eip712::domain("Aster", "1", CHAIN_ID, Some(Address::ZERO))
+/// The domain of a withdrawal to `chain_id`: `Aster`, version 1, at that chain's id, the zero
+/// address as contract. Aster refuses a withdrawal to Ethereum signed at BSC's id as an invalid
+/// signature.
+pub(crate) fn withdrawal_domain(chain_id: u64) -> Eip712Domain {
+    eip712::domain("Aster", "1", chain_id, Some(Address::ZERO))
 }
 
-/// A withdrawal from an Aster account to BSC (`Action`), as its owner signs it. An SDK-owned
-/// schema: its field names are no Rust identifiers for `sol!`.
+/// Reads `raw` as a withdrawal signed in the domain of the chain it names.
+pub(crate) fn parse_withdrawal(raw: &Value) -> Result<Parsed<Withdrawal>, VerificationError> {
+    let named = eip712::parse::<Withdrawal>(raw)?;
+    let chain_id = withdraw_chain_id(&named.message.destination_chain)
+        .ok_or(differs(details::DESTINATION_CHAIN))?;
+    eip712::parse_in(raw, &withdrawal_domain(chain_id))
+}
+
+/// A withdrawal from an Aster account to one of [`WITHDRAW_CHAINS`] (`Action`), as its owner
+/// signs it. An SDK-owned schema: its field names are no Rust identifiers for `sol!`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Withdrawal {
     /// `type`: `Withdraw`.
@@ -78,10 +96,11 @@ pub(crate) struct Withdrawal {
 }
 
 impl Withdrawal {
-    /// The payload a signer is given: these values under the withdrawal domain.
+    /// The payload a signer is given: these values under the domain of their chain, read by
+    /// [`parse_withdrawal`] or built from a known chain.
     pub(crate) fn typed_data(&self) -> TypedData {
         eip712::custom_typed(
-            withdrawal_domain(),
+            withdrawal_domain(withdraw_chain_id(&self.destination_chain).unwrap_or(CHAIN_ID)),
             WITHDRAWAL_PRIMARY,
             &WITHDRAWAL_FIELDS,
             json!({

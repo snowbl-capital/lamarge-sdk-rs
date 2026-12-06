@@ -68,8 +68,9 @@ fn aster_send(user: Address, recipient: Address) -> Value {
 }
 
 /// An Aster withdrawal of 10 USDT after its 0.51 fee from `owner` to itself on `chain`, its
-/// nonce [`NOW`], signed at BSC's chain id.
+/// nonce [`NOW`], signed at that chain's id.
 fn aster_withdrawal(owner: Address, chain: &str) -> Value {
+    let chain_id = crate::protocol::aster::withdraw_chain_id(chain).unwrap();
     json!({
         "types": {
             "EIP712Domain": [
@@ -84,7 +85,7 @@ fn aster_withdrawal(owner: Address, chain: &str) -> Value {
             ],
         },
         "primaryType": "Action",
-        "domain": {"name": "Aster", "version": "1", "chainId": 56, "verifyingContract": Address::ZERO},
+        "domain": {"name": "Aster", "version": "1", "chainId": chain_id, "verifyingContract": Address::ZERO},
         "message": {
             "type": "Withdraw", "destination": format!("{owner:#x}"), "destination Chain": chain,
             "token": "USDT", "amount": "10.51", "fee": "0.51", "nonce": (NOW * 1_000_000).to_string(),
@@ -498,10 +499,10 @@ async fn an_aster_withdrawal_goes_to_the_chain_asked_in_the_accounts_own_envelop
     assert_eq!(envelope["nonce"], nonce);
     let account = owner.to_checksum(None);
     let msg = format!(
-        "chainId=42161&asset=USDT&amount=10.51&fee=0.51&receiver={account}&userNonce={nonce}&userSignature={}&signatureChainId=56&nonce={nonce}&user={account}&signer={account}",
+        "chainId=42161&asset=USDT&amount=10.51&fee=0.51&receiver={account}&userNonce={nonce}&userSignature={}&signatureChainId=42161&nonce={nonce}&user={account}&signer={account}",
         submitted["signature"].as_str().unwrap(),
     );
-    let request_typed = serde_json::to_value(crate::protocol::aster_request(&msg, 56)).unwrap();
+    let request_typed = serde_json::to_value(crate::protocol::aster_request(&msg, 42161)).unwrap();
     assert_eq!(signer_of(envelope, &digest(&request_typed)), owner);
     assert_eq!(harness.flow_signatures(), 2);
     assert_eq!(session.withdraw(&request).await.unwrap(), result);
