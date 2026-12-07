@@ -300,7 +300,8 @@ impl Session {
     /// payment executed when the bridge leaves a wallet. A Polymarket origin first withdraws the
     /// rest to the payer's wallet there, a GMX origin by the payer's own `transferOut` through
     /// `sender`. A LaMarge part that ends unpaid frees its share: what
-    /// its funding withdrawal moved is bridged from the wallet, nothing more leaves the origin.
+    /// its funding withdrawal moved is bridged from the wallet; from a Polymarket or GMX origin,
+    /// the rest of that share stays there, unallocated as `lamarge_unpaid`.
     /// What no part carries is declared when the move is closed, with its reason.
     ///
     /// `sender` sends the transactions of a wallet: a wallet bridge's `approve` and deposit, a
@@ -365,7 +366,11 @@ struct Unplaced {
 }
 
 impl Unplaced {
+    /// Adds `amount`, the reason of the first amount added kept.
     fn add(&mut self, amount: U256, why: &str) {
+        if amount.is_zero() {
+            return;
+        }
         self.amount += amount;
         self.reason.get_or_insert_with(|| why.to_owned());
     }
@@ -471,13 +476,15 @@ impl MoveRun<'_> {
                 unplaced.add(external, blocked.as_str());
                 legs.push(leg("r", recovered, true)?);
             } else if matches!(origin, MoveVenue::Polymarket | MoveVenue::Gmx) {
-                let moved = if external.is_zero() {
-                    U256::ZERO
-                } else {
-                    match self.to_wallet(move_id, external).await? {
-                        Ok(moved) => moved,
-                        Err(wait) => return Ok(Self::pending(move_id, wait)),
-                    }
+                // The plan priced no bridge for a freed share: what of it never left the origin
+                // stays there, never withdrawn for a bridge LaMarge may refuse.
+                let share = self.wallet_share(&plan, freed, external).await?;
+                let unpriced = external.checked_sub(share).ok_or(differs(details::MOVE_PLAN))?;
+                unplaced.add(unpriced, "lamarge_unpaid");
+                let external = share;
+                let moved = match self.to_wallet(move_id, external).await? {
+                    Ok(moved) => moved,
+                    Err(wait) => return Ok(Self::pending(move_id, wait)),
                 };
                 if moved < external {
                     unplaced.add(external, "withdrawal_refused");
@@ -740,6 +747,31 @@ impl MoveRun<'_> {
         Ok(Amount::new(moved))
     }
 
+    /// What a Polymarket or GMX origin withdraws to the wallet for the bridge: the amount a
+    /// withdrawal already counted asks, else `external` less what of a freed LaMarge share its
+    /// funding withdrawal left at the origin, for which the plan priced no bridge.
+    async fn wallet_share(
+        &self,
+        plan: &MovePlan,
+        freed: Option<Amount>,
+        external: U256,
+    ) -> Result<U256> {
+        if let Some(asked) = budget::counted(self.session, self.terms(), self.wallet_part()).await?
+        {
+            return Ok(asked.get());
+        }
+        let unpriced = match (&plan.route, freed) {
+            (Some(_), Some(withdrawn)) => plan.budget.get().saturating_sub(withdrawn.get()),
+            _ => U256::ZERO,
+        };
+        Ok(external.saturating_sub(unpriced))
+    }
+
+    /// The budget part of the withdrawal to the wallet.
+    fn wallet_part(&self) -> &'static str {
+        if self.terms().from.venue == MoveVenue::Gmx { "gmx" } else { "withdrawal" }
+    }
+
     /// Moves `amount` from a Polymarket or GMX origin to the payer's wallet there, under the move:
     /// a Polymarket withdrawal LaMarge relays, or GMX's own `transferOut` the sender sends. What
     /// it credited once relayed or confirmed, zero when refused, failed or expired.
@@ -748,9 +780,12 @@ impl MoveRun<'_> {
         move_id: MoveId,
         amount: U256,
     ) -> Result<std::result::Result<U256, MoveWait>> {
+        if amount.is_zero() {
+            return Ok(Ok(U256::ZERO));
+        }
         let (session, terms) = (self.session, self.terms());
         let gmx = terms.from.venue == MoveVenue::Gmx;
-        let name = if gmx { "gmx" } else { "withdrawal" };
+        let name = self.wallet_part();
         budget::reserve(session, terms, Part::new(name, Amount::new(amount), Source::Origin))
             .await?;
         let deadline = Instant::now() + self.request.arrival_timeout;

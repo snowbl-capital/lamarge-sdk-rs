@@ -658,6 +658,53 @@ async fn an_unpaid_lamarge_part_frees_its_share_for_the_bridge() {
     assert_eq!(parts[0]["amount"], "0");
 }
 
+/// From a GMX or Polymarket origin, a freed share the plan priced no bridge for stays there: only
+/// the bridge's share is withdrawn to the wallet.
+#[tokio::test]
+async fn a_freed_share_stays_at_a_withdrawal_origin() {
+    let mut take = one_take();
+    take["route"]["from"] = json!("gmx");
+    take["route"]["to"] = json!("hyperliquid");
+    let ends = (json!({"venue": "gmx"}), json!({"venue": "hyperliquid"}));
+    let amounts = (HUNDRED + 1_000_000, 90_000_000);
+    let quote = quote(Some(take), Some(HUNDRED), 0, None);
+    let s = Scenario::new(ends, amounts, quote, "arbitrum_to_hyperliquid", Some(json!([]))).await;
+    s.edit(|api| api.transfers = vec![json!({"id": T1, "final": false})]);
+    closed(s.run().await);
+    assert_eq!(s.count("DELETE", &format!("/v1/transfers/{T1}")).await, 1);
+    let [out] = s.harness.bodies("POST", "/v1/direct").await.try_into().unwrap();
+    assert_eq!(out["amount"], HUNDRED.to_string(), "only the bridge's share leaves GMX");
+    let route = format!("/v1/moves/{MOVE}/bridges");
+    let [bridge] = s.harness.bodies("POST", &route).await.try_into().unwrap();
+    assert_eq!(bridge["amount_in"], HUNDRED.to_string());
+    assert_eq!(s.closed().unwrap(), closing(1_000_000, "lamarge_unpaid"));
+}
+
+/// A withdrawal an earlier SDK counted for the whole freed share keeps its amount: never asked
+/// again for less, nor left in the wallet.
+#[tokio::test]
+async fn a_withdrawal_counted_before_keeps_its_amount() {
+    let mut take = one_take();
+    take["route"]["from"] = json!("gmx");
+    take["route"]["to"] = json!("hyperliquid");
+    let ends = (json!({"venue": "gmx"}), json!({"venue": "hyperliquid"}));
+    let quote = quote(Some(take), Some(HUNDRED - 1_000_000), 0, None);
+    let s =
+        Scenario::new(ends, (HUNDRED, 90_000_000), quote, "arbitrum_to_hyperliquid", None).await;
+    let session = s.harness.session_with(s.journal.clone()).await;
+    let terms = &s.request.terms;
+    let part = |name: &str, amount: u64| Part::new(name, Amount::from(amount), Source::Origin);
+    budget::reserve(&session, terms, part("lamarge", 1_000_000)).await.unwrap();
+    budget::amend(&session, terms, "lamarge", Amend::Freed(Amount::ZERO)).await.unwrap();
+    let freed = session.record_key("move:move-a:freed");
+    records::save(&s.journal, &freed, &Freed { amount: Amount::ZERO }, false).await.unwrap();
+    budget::reserve(&session, terms, part("gmx", HUNDRED)).await.unwrap();
+    closed(s.run().await);
+    let [out] = s.harness.bodies("POST", "/v1/direct").await.try_into().unwrap();
+    assert_eq!(out["amount"], HUNDRED.to_string());
+    assert_eq!(s.closed().unwrap(), json!({"unallocated": "0"}));
+}
+
 /// "from a portfolio-margin Hyperliquid account, a refused LaMarge take leaves its share unallocated,
 /// never bridged from the origin".
 #[tokio::test]

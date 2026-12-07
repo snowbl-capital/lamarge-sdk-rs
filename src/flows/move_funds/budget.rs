@@ -95,6 +95,17 @@ pub(super) async fn reserve(session: &Session, request: &MoveRequest, part: Part
     records::save(journal, &key, &budget, false).await
 }
 
+/// The amount part `name` was counted with, if it was.
+pub(super) async fn counted(
+    session: &Session,
+    request: &MoveRequest,
+    name: &str,
+) -> Result<Option<Amount>> {
+    let (_, key) = keys(session, request);
+    let budget = records::load::<Budget>(session.journal(), &key).await?.unwrap_or_default();
+    Ok(budget.parts.into_iter().find(|part| part.name == name).map(|part| part.amount))
+}
+
 /// Records what part `name`'s state shows.
 pub(super) async fn amend(
     session: &Session,
