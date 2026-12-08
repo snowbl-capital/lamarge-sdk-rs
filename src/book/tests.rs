@@ -597,3 +597,62 @@ fn a_takes_floor_is_the_venues_release_minimum_or_the_wallets_per_part() {
     assert_eq!(floor(VenueId::Lighter, true), Floor::default());
     assert_eq!(floor(VenueId::Gmx, false), Floor::default());
 }
+
+/// Hyperliquid → Aster as the book showed it: the best level, drawn whole, would leave 0.218533,
+/// below the next level's minimum.
+#[test]
+fn a_full_level_leaves_a_later_one_its_minimum() {
+    const ASTER: u128 = 1_000_000_000_000;
+    let gap = book(
+        VenueId::Hyperliquid,
+        1_000 * 1_000_000 * ASTER,
+        0,
+        vec![
+            level("a", 996_513_621 * ASTER, 995_930_153, 996_513_621 * ASTER, 5_000_000 * ASTER),
+            level("b", 527_672_409 * ASTER, 527_569_547, 527_672_409 * ASTER, 5_000_000 * ASTER),
+        ],
+    );
+    let amount = 996_148_686;
+    let taken = sweep(&gap, amount, &none());
+    assert_eq!(taken.parts, 2);
+    assert!(pays_all(&gap, amount, &taken, &none()));
+    assert!(check(&gap, amount, 986_620_000 * ASTER, &none()).is_ok());
+    // One part allowed: the best level's capacity, the rest unpaid.
+    let one = sweep(&gap, amount, &none().max_parts(parts(1)));
+    assert_eq!(one, swept(996_513_621 * ASTER, 995_930_153, 1));
+    assert_eq!(
+        check(&gap, amount, 986_620_000 * ASTER, &none().max_parts(parts(1))),
+        Err(BELOW_MINIMUM)
+    );
+}
+
+/// Giving the best level's room to a pricier one is kept only if it delivers no less: here it
+/// would pay 5.05 for 4.95 where the best level alone gives 5 for 5.
+#[test]
+fn leaving_room_never_delivers_less() {
+    let pricier = plain(
+        NO_CAP,
+        vec![
+            level("a", 5_000_000, 5_000_000, 5_000_000, 1_000_000),
+            level("b", 5_000_000, 5_500_000, 5_000_000, 1_000_000),
+        ],
+    );
+    assert_eq!(sweep(&pricier, 5_050_000, &none()), swept(5_000_000, 5_000_000, 1));
+    assert_eq!(minimum(&pricier, &none().floor(floor(5_000_000, 0))), Some(5_000_000));
+}
+
+/// The venue's minimum deposit holds for the take as matched: here the best level alone falls
+/// short of it, the two levels together meet it.
+#[test]
+fn the_total_floor_counts_the_room_left() {
+    let gap = plain(
+        10_000_000,
+        vec![
+            level("a", 4_000_000, 4_000_000, 4_000_000, 1_000_000),
+            level("b", 10_000_000, 10_000_000, 10_000_000, 2_000_000),
+        ],
+    );
+    let terms = none().floor(floor(5_000_000, 0));
+    assert_eq!(sweep(&gap, 5_000_000, &terms), swept(5_000_000, 5_000_000, 2));
+    assert_eq!(minimum(&gap, &terms), Some(5_000_000));
+}

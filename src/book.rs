@@ -49,6 +49,13 @@ pub struct Sweep {
     pub parts: u8,
 }
 
+/// One level's share of a sweep: what it delivers, its fee deducted, and what it charges.
+#[derive(Clone, Copy)]
+struct Part {
+    delivered: U256,
+    charged: U256,
+}
+
 impl Sweep {
     const NONE: Self = Self { out: Amount::ZERO, pay: Amount::ZERO, parts: 0 };
 }
@@ -218,42 +225,118 @@ impl<'a> Matcher<'a> {
 
     /// Matches `amount` in book order as the server does: each part's price rounded up, its
     /// output rounded down; a payment fee comes on top, a delivery fee out of the output.
-    /// Nothing executes below the floor.
+    /// Nothing executes below the floor. A level drawn to its capacity leaves room for a later
+    /// one when what it would leave is below every later `min_fill`: it gives up what that later
+    /// level's smallest part costs. That sweep is kept only when it pays more of `amount` and
+    /// delivers no less than the plain one.
     fn sweep(&self, amount: U256) -> Result<Sweep, BookError> {
-        let max_fill = self.book.max_fill.get();
-        let floor = self.terms.floor;
+        let levels: Vec<Quote> = self.levels().map(Quote::of).collect::<Result<_, _>>()?;
+        let plain = self.sweep_levels(&levels, amount, false)?;
+        let swept = if plain.parts == 0 || plain.pay.get() == amount {
+            plain
+        } else {
+            let roomy = self.sweep_levels(&levels, amount, true)?;
+            if roomy.pay > plain.pay && roomy.out >= plain.out { roomy } else { plain }
+        };
+        if swept.out < self.terms.floor.total {
+            return Ok(Sweep::NONE);
+        }
+        Ok(swept)
+    }
+
+    fn sweep_levels(
+        &self,
+        levels: &[Quote],
+        amount: U256,
+        roomy: bool,
+    ) -> Result<Sweep, BookError> {
         let (mut left, mut out, mut parts) = (amount, U256::ZERO, 0u8);
-        for level in self.levels() {
+        for (index, quote) in levels.iter().enumerate() {
             if parts == self.max_parts || left.is_zero() {
                 break;
             }
-            let quote = Quote::of(level)?;
-            let priced = if self.fee.on_delivery {
-                left
-            } else {
-                fees::price_within(left, self.fee.bps).ok_or(OVERFLOW)?
-            };
-            let capacity = quote.available.min(max_fill);
-            // Beyond 2^256 - 1, what `priced` buys is above any capacity.
-            let got = fees::mul_div(priced, quote.supply, quote.receive)
-                .map_or(capacity, |affordable| affordable.min(capacity));
-            if got.is_zero() || got < quote.min_fill {
-                continue;
+            let Some(mut part) = self.draw(quote, left)? else { continue };
+            if roomy
+                && parts + 1 < self.max_parts
+                && let Some(smaller) = self.leave_room(&levels[index + 1..], quote, left, part)?
+            {
+                part = smaller;
             }
-            let delivered = if self.fee.on_delivery { sub(got, self.fee_on(got))? } else { got };
-            if delivered < floor.part.get() {
-                continue;
-            }
-            let paid = quote.cost(got)?;
-            let charged = if self.fee.on_delivery { paid } else { add(paid, self.fee_on(paid))? };
-            out = add(out, delivered)?;
-            left = sub(left, charged)?;
+            out = add(out, part.delivered)?;
+            left = sub(left, part.charged)?;
             parts += 1;
         }
-        if parts == 0 || out < floor.total.get() {
+        if parts == 0 {
             return Ok(Sweep::NONE);
         }
         Ok(Sweep { out: Amount::new(out), pay: Amount::new(sub(amount, left)?), parts })
+    }
+
+    /// The part `left` buys of `quote`, none below its `min_fill` or the per-part floor.
+    fn draw(&self, quote: &Quote, left: U256) -> Result<Option<Part>, BookError> {
+        let priced = if self.fee.on_delivery {
+            left
+        } else {
+            fees::price_within(left, self.fee.bps).ok_or(OVERFLOW)?
+        };
+        let capacity = quote.available.min(self.book.max_fill.get());
+        // Beyond 2^256 - 1, what `priced` buys is above any capacity.
+        let got = fees::mul_div(priced, quote.supply, quote.receive)
+            .map_or(capacity, |affordable| affordable.min(capacity));
+        self.part(quote, got)
+    }
+
+    /// The part of `quote` delivering `got` before its fee.
+    fn part(&self, quote: &Quote, got: U256) -> Result<Option<Part>, BookError> {
+        if got.is_zero() || got < quote.min_fill {
+            return Ok(None);
+        }
+        let delivered = if self.fee.on_delivery { sub(got, self.fee_on(got))? } else { got };
+        if delivered < self.terms.floor.part.get() {
+            return Ok(None);
+        }
+        let paid = quote.cost(got)?;
+        let charged = if self.fee.on_delivery { paid } else { add(paid, self.fee_on(paid))? };
+        Ok(Some(Part { delivered, charged }))
+    }
+
+    /// `part` of `quote` made smaller, when what it leaves of `left` no level of `later` takes
+    /// but giving up one of their smallest parts lets that level take more than was left, for
+    /// more output.
+    fn leave_room(
+        &self,
+        later: &[Quote],
+        quote: &Quote,
+        left: U256,
+        part: Part,
+    ) -> Result<Option<Part>, BookError> {
+        let rest = sub(left, part.charged)?;
+        if rest.is_zero() {
+            return Ok(None);
+        }
+        for next in later {
+            if self.draw(next, rest)?.is_some() {
+                return Ok(None);
+            }
+        }
+        let max_fill = self.book.max_fill.get();
+        for next in later {
+            let least = next.min_fill.max(U256::from(1u8));
+            if least > next.available.min(max_fill) {
+                continue;
+            }
+            let Some(least) = self.part(next, least)? else { continue };
+            if least.charged >= left {
+                continue;
+            }
+            let Some(smaller) = self.draw(quote, left - least.charged)? else { continue };
+            let Some(more) = self.draw(next, sub(left, smaller.charged)?)? else { continue };
+            let pays = add(smaller.charged, more.charged)? > part.charged;
+            if pays && add(smaller.delivered, more.delivered)? > part.delivered {
+                return Ok(Some(smaller));
+            }
+        }
+        Ok(None)
     }
 
     /// The smallest executable payment, by bisection over the (monotonic) sweep.
