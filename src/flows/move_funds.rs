@@ -56,6 +56,8 @@ pub struct MoveFundsRequest {
     arrival_timeout: Duration,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mode: Option<MoveMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    providers: Option<Vec<BridgeProvider>>,
 }
 
 impl MoveFundsRequest {
@@ -75,6 +77,7 @@ impl MoveFundsRequest {
             poll_interval: Duration::from_secs(2),
             arrival_timeout: Duration::from_secs(600),
             mode: None,
+            providers: None,
         })
     }
 
@@ -83,6 +86,17 @@ impl MoveFundsRequest {
     #[must_use]
     pub fn mode(mut self, mode: MoveMode) -> Self {
         self.mode = Some(mode);
+        self
+    }
+
+    /// Narrows the bridge providers the move may take, as [`MoveQuery::providers`]: its plan
+    /// and every bridge of the move. The plan journals it, and a move already planned keeps its
+    /// journalled narrowing, none for a plan journalled before narrowings, whatever a later run
+    /// names (a warning is logged when they differ). None leaves the move to LaMarge's makers, the
+    /// rest unallocated as `unsupported`.
+    #[must_use]
+    pub fn providers(mut self, providers: impl IntoIterator<Item = BridgeProvider>) -> Self {
+        self.providers = Some(providers.into_iter().collect());
         self
     }
 
@@ -122,13 +136,59 @@ pub struct MovePlan {
     /// Why no bridge leaves the origin at all, whatever the amount.
     pub blocked: Option<BridgeUnavailable>,
     /// The bridge provider the plan takes; `None` when it priced no bridge, or for a plan
-    /// journalled before providers were named, both bridged through Relay.
+    /// journalled before providers were named, both bridged through Relay, or with a narrowing
+    /// through each provider it allows in turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<BridgeProvider>,
     /// Its bridge's fees as quoted, in the destination token's base units (`origin`: Aster's
     /// withdrawal fee); `None` when it priced no bridge, or for a plan journalled before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fees: Option<BridgeFees>,
+    /// The bridge providers the move was narrowed to ([`MoveFundsRequest::providers`]), in this
+    /// crate's order; `None` for every one it carries out, as for a plan journalled before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<Vec<BridgeProvider>>,
+}
+
+/// The provider a narrowed plan without one journals: an earlier version, which reads no
+/// narrowing and bridges a plan without a provider through Relay, refuses it before any request.
+const NO_PROVIDER: &str = "none";
+
+impl MovePlan {
+    /// The providers the move's bridges try in turn: the plan's; without one, Relay, or each the
+    /// narrowing allows, none for a move narrowed to LaMarge's makers.
+    fn bridge_providers(&self) -> Vec<BridgeProvider> {
+        match (&self.provider, &self.providers) {
+            (Some(provider), _) => vec![provider.clone()],
+            (None, Some(narrowed)) => narrowed.clone(),
+            (None, None) => vec![BridgeProvider::Relay],
+        }
+    }
+
+    /// As journalled: a narrowed plan without a provider names [`NO_PROVIDER`].
+    fn journalled(&self) -> Self {
+        let mut plan = self.clone();
+        if plan.providers.is_some() && plan.provider.is_none() {
+            let Ok(none) = NO_PROVIDER.parse();
+            plan.provider = Some(none);
+        }
+        plan
+    }
+
+    /// As read back from the journal.
+    fn read(mut self) -> Self {
+        if self.provider.as_ref().is_some_and(|provider| provider.as_str() == NO_PROVIDER) {
+            self.provider = None;
+        }
+        self
+    }
+}
+
+/// The providers that answered a leg's bridge they have no route for (`unsupported`), each
+/// journalled before the next is asked.
+#[derive(Serialize, Deserialize)]
+struct Unrouted {
+    providers: Vec<BridgeProvider>,
 }
 
 /// How a move run ended.
@@ -262,9 +322,12 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] when the move's id was planned with other terms;
-    /// `Verification(Differs)` when the quote does not add up to the move's `amount_in`.
+    /// [`Error::InvalidRequest`] when the move's id was planned with other terms, or before
+    /// anything when the request names a provider this crate does not carry out;
+    /// `Verification(Differs)` when the quote does not add up to the move's `amount_in`, or takes
+    /// a provider the move was not narrowed to.
     pub async fn move_plan(&self, request: &MoveFundsRequest) -> Result<MovePlan> {
+        let narrowed = request.providers.as_deref().map(BridgeProvider::narrowing).transpose()?;
         let terms = &request.terms;
         let key = self.record_key(&format!("move:{}:plan", terms.client_move_id));
         let _turn = self.journal().lock(&key).await;
@@ -278,17 +341,30 @@ impl Session {
             None => records::save(self.journal(), &pinned, terms, false).await?,
         }
         if let Some(plan) = records::load::<MovePlan>(self.journal(), &key).await? {
+            let plan = plan.read();
+            // The journalled narrowing wins, none for a plan journalled before narrowings: a run
+            // never changes the providers its move's bridges may take.
+            if plan.providers != narrowed {
+                tracing::warn!(
+                    client_move_id = %terms.client_move_id,
+                    "move planned with another narrowing of its bridge providers: the plan keeps its own"
+                );
+            }
             return Ok(plan);
         }
-        let plan = self.plan_for(request).await?;
-        records::save(self.journal(), &key, &plan, false).await?;
+        let plan = self.plan_for(request, narrowed).await?;
+        records::save(self.journal(), &key, &plan.journalled(), false).await?;
         Ok(plan)
     }
 
     /// The move's plan from its first quote: LaMarge's part, and what neither part carries for
     /// a lasting reason. A passing bridge refusal keeps the rest for the bridge, tried once
     /// LaMarge's part ran.
-    async fn plan_for(&self, request: &MoveFundsRequest) -> Result<MovePlan> {
+    async fn plan_for(
+        &self,
+        request: &MoveFundsRequest,
+        narrowed: Option<Vec<BridgeProvider>>,
+    ) -> Result<MovePlan> {
         let terms = &request.terms;
         let mut query = MoveQuery::new(
             terms.from.clone(),
@@ -303,7 +379,14 @@ impl Session {
         }
         // A request naming no mode gets the plan from before modes: Relay only, nothing ranked.
         query = query.mode(request.mode.clone().unwrap_or(MoveMode::Fast));
+        if let Some(providers) = &narrowed {
+            query = query.providers(providers.iter().cloned());
+        }
         let quote = self.moves().quote(&query).await?;
+        if quote.bridge.as_ref().is_some_and(|bridge| !bridge.provider.allowed(narrowed.as_deref()))
+        {
+            return Err(differs(details::MOVE_PLAN).into());
+        }
         let budget = quote.lamarge.as_ref().map_or(Amount::ZERO, |part| part.budget);
         let bridged = quote.bridge.as_ref().map_or(U256::ZERO, |bridge| bridge.amount_in.get());
         let total = budget
@@ -333,6 +416,7 @@ impl Session {
             blocked,
             fees: quote.bridge.as_ref().map(|bridge| bridge.fees.clone()),
             provider: quote.bridge.map(|bridge| bridge.provider),
+            providers: narrowed,
         })
     }
 
@@ -364,7 +448,7 @@ impl Session {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`] before any request when the move's payer is not the session's
-    ///   address.
+    ///   address, or names a bridge provider this crate does not carry out.
     /// - `Verification(Changed)` naming the term when the move, a part or a bridge is answered
     ///   with other terms than the request's.
     /// - As [`Self::transfer`] and [`Self::route`] for LaMarge's part.
@@ -576,10 +660,9 @@ impl MoveRun<'_> {
                 legs.push(leg("b", external, false, U256::ZERO)?);
                 legs.push(leg("r", recovered, true, U256::ZERO)?);
             }
-            let provider = plan.provider.clone().unwrap_or(BridgeProvider::Relay);
             let mut prepared = false;
             for leg in legs.iter().filter(|leg| !leg.amount.is_zero()) {
-                match self.place(move_id, leg, wallet, &provider).await? {
+                match self.place(move_id, leg, wallet, &plan).await? {
                     Placed::Refused(why) => {
                         unplaced.refused(leg, &why, *origin == MoveVenue::Aster);
                     }
@@ -1182,13 +1265,56 @@ impl MoveRun<'_> {
         })
     }
 
-    /// A bridge for `leg`, a new attempt after one that ended with nothing debited.
+    /// A bridge for `leg` through `plan`'s providers in turn ([`MovePlan::bridge_providers`]): the
+    /// next only once the last answered it has no route (`unsupported`), so that nothing was
+    /// created through it, journalled first and never asked again. None for a move narrowed to
+    /// LaMarge's makers: nothing is asked for.
     async fn place(
         &self,
         move_id: MoveId,
         leg: &Leg,
         wallet: Option<(u64, Address)>,
+        plan: &MovePlan,
+    ) -> Result<Placed> {
+        let no_route = BridgeUnavailable::Unsupported.as_str();
+        let providers = plan.bridge_providers();
+        let (journal, key) = (self.session.journal(), self.key(&format!("unrouted:{}", leg.id)));
+        let mut unrouted = records::load::<Unrouted>(journal, &key).await?.map(|u| u.providers);
+        let mut last = Placed::Refused(no_route.to_owned());
+        for (index, provider) in providers.iter().enumerate() {
+            if unrouted.as_ref().is_some_and(|known| known.contains(provider)) {
+                continue;
+            }
+            // The first keeps the leg's own id, as before providers were tried in turn.
+            let id = if index == 0 {
+                leg.id.clone()
+            } else {
+                client_id(format!("{}.{provider}", leg.id))?
+            };
+            match self.attempts(move_id, leg, &id, wallet, provider, plan).await? {
+                Placed::Refused(why) if why == no_route && index + 1 < providers.len() => {
+                    let known = unrouted.get_or_insert_with(Vec::new);
+                    known.push(provider.clone());
+                    let record = Unrouted { providers: known.clone() };
+                    records::save(journal, &key, &record, false).await?;
+                    last = Placed::Refused(why);
+                }
+                placed => return Ok(placed),
+            }
+        }
+        Ok(last)
+    }
+
+    /// A bridge `id` of `leg` through `provider`, a new attempt after one that ended with nothing
+    /// debited.
+    async fn attempts(
+        &self,
+        move_id: MoveId,
+        leg: &Leg,
+        id: &ClientId,
+        wallet: Option<(u64, Address)>,
         provider: &BridgeProvider,
+        plan: &MovePlan,
     ) -> Result<Placed> {
         let from_wallet = if leg.from_wallet {
             Some(wallet.ok_or(unsupported(details::BRIDGE_ORIGIN))?)
@@ -1196,11 +1322,7 @@ impl MoveRun<'_> {
             None
         };
         for attempt in 0..BRIDGE_ATTEMPTS {
-            let id = if attempt == 0 {
-                leg.id.clone()
-            } else {
-                client_id(format!("{}.{attempt}", leg.id))?
-            };
+            let id = if attempt == 0 { id.clone() } else { client_id(format!("{id}.{attempt}"))? };
             let part = BridgePart {
                 move_id,
                 request: self.terms(),
@@ -1210,6 +1332,7 @@ impl MoveRun<'_> {
                 from_wallet,
                 origin_fee: Amount::new(leg.origin_fee),
                 provider: provider.clone(),
+                providers: plan.providers.as_deref(),
                 poll_interval: self.request.poll_interval,
                 arrival_timeout: self.request.arrival_timeout,
             };

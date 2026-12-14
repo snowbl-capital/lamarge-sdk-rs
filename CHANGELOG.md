@@ -4,6 +4,12 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-14
+
+### Added
+
+- `MoveFundsRequest::providers` and `MoveQuery::providers` narrow a move to the bridge providers the caller can carry out for it, among those this crate carries out (`Relay`, `CctpFast`, `CctpStandard`); unset, every one, as before. A provider this crate does not carry out is refused before any request (`Error::InvalidRequest`). The quote names the narrowed providers only, in this crate's order, and the venue origins (`relay_from_aster`, `relay_from_lighter`) only with Relay; a quote taking another is refused (`Verification(Differs)`, `move plan`) before anything is journalled or created. An empty narrowing (`providers=`) leaves the move to LaMarge's makers: the rest is unallocated as `unsupported`, and no bridge is created, a freed LaMarge share included, never through Relay by default. `MovePlan::providers` journals the narrowing, and a move already planned keeps its journalled one whatever a later run names, a warning logged when they differ: a plan journalled before narrowings keeps its plan and provider (Relay for older plans), never refused. A bridge outside the journalled narrowing is refused before creation (`Verification(Unsupported)`, `bridge provider`). Without the plan's provider (a passing refusal at plan time), a narrowed move tries each provider its narrowing allows in turn, in this crate's order, the first under the leg's own client id, the next as `<leg>.<provider>`: the next only once the last answered `unsupported` at creation, nothing created through it, journalled first and never asked again; the rest is unallocated only once every one refused. An un-narrowed plan without a provider still bridges through Relay alone. A narrowed plan without a provider is journalled with the provider `none`, which 0.10.0, resuming it from a shared journal, refuses before any bridge request (`Verification(Unsupported)`; it may still have run LaMarge's part and withdrawn the origin to the wallet, where the funds wait for a newer version) instead of bridging through Relay; this version reads it back as none. Un-narrowed plans are journalled as before.
+
 ## [0.10.0] - 2026-12-14
 
 Requires a LaMarge server that accepts `mode` and `providers` on move quotes: an earlier one refuses them, and every move quote now sends both. Routes through GMX also need one that accepts `withdraw` on transfers and records their `transferOut`.

@@ -50,6 +50,7 @@ pub struct MoveQuery {
     payer: Option<Address>,
     max_fee_bps: Option<Bps>,
     mode: MoveMode,
+    providers: Option<Vec<BridgeProvider>>,
 }
 
 impl MoveQuery {
@@ -71,6 +72,7 @@ impl MoveQuery {
             payer: None,
             max_fee_bps: None,
             mode: MoveMode::Fast,
+            providers: None,
         }
     }
 
@@ -94,6 +96,19 @@ impl MoveQuery {
     #[must_use]
     pub fn mode(mut self, mode: MoveMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Narrows the bridge providers the plan may take to `providers`, among those this crate
+    /// carries out ([`BridgeProvider::Relay`], [`BridgeProvider::CctpFast`],
+    /// [`BridgeProvider::CctpStandard`]), every one unless set. None leaves LaMarge's makers
+    /// alone: the rest is unallocated, [`BridgeUnavailable::Unsupported`]. The venue origins,
+    /// Aster and Lighter, extend Relay and are named only with it.
+    ///
+    /// [`BridgeUnavailable::Unsupported`]: crate::model::BridgeUnavailable::Unsupported
+    #[must_use]
+    pub fn providers(mut self, providers: impl IntoIterator<Item = BridgeProvider>) -> Self {
+        self.providers = Some(providers.into_iter().collect());
         self
     }
 }
@@ -157,8 +172,15 @@ impl Moves<'_> {
     /// What LaMarge's makers fill now and what a bridge would carry of the rest, at the floor
     /// rate `min_out / amount_in`, against one bridge of the whole amount: under the query's
     /// mode, the plan that delivers the most, through the bridge providers and from the venue
-    /// origins this crate carries out only. Reserves nothing.
+    /// origins this crate carries out only, as [`MoveQuery::providers`] narrows them. Reserves
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) before any request when the
+    /// query names a provider this crate does not carry out.
     pub async fn quote(&self, query: &MoveQuery) -> Result<MoveQuote> {
+        let narrowed = query.providers.as_deref().map(BridgeProvider::narrowing).transpose()?;
         let mut call = Call::new(&ops::QUOTE_MOVE);
         for (venue, chain, token, endpoint) in [
             ("from", "from_chain_id", "from_token", &query.from),
@@ -183,9 +205,7 @@ impl Moves<'_> {
             call = call.query("max_fee_bps", bps.get());
         }
         call = call.query("mode", &query.mode);
-        let carried = BridgeProvider::CARRIED.iter().map(BridgeProvider::as_str);
-        let carried: Vec<&str> = carried.chain(BridgeProvider::ORIGINS).collect();
-        call = call.query("providers", carried.join(","));
+        call = call.query("providers", BridgeProvider::query(narrowed.as_deref()));
         self.inner.send(call, self.auth).await
     }
 

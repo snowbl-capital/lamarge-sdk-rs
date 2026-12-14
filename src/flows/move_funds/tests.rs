@@ -1009,8 +1009,24 @@ async fn a_provider_the_crate_cannot_check_is_never_asked_for() {
         from_wallet: None,
         origin_fee: Amount::ZERO,
         provider: "teleport".parse().unwrap(),
+        providers: None,
         poll_interval: Duration::from_millis(1),
         arrival_timeout: Duration::from_millis(1),
+    };
+    let Err(Error::Verification(error)) = bridging::run(&session, &part, None).await else {
+        panic!("refused")
+    };
+    assert_eq!(
+        (error.kind, error.detail),
+        (VerificationKind::Unsupported, details::BRIDGE_PROVIDER)
+    );
+    // Nor one the move was not narrowed to.
+    let narrowed = [BridgeProvider::Relay];
+    let part = BridgePart {
+        provider: BridgeProvider::CctpFast,
+        providers: Some(&narrowed),
+        id: ClientId::new("y").unwrap(),
+        ..part
     };
     let Err(Error::Verification(error)) = bridging::run(&session, &part, None).await else {
         panic!("refused")
@@ -1027,6 +1043,118 @@ async fn a_provider_the_crate_cannot_check_is_never_asked_for() {
     )
     .unwrap();
     assert!(body.get("provider").is_none());
+}
+
+/// "a move's narrowing names its providers only and is stored with its plan, which a later run
+/// keeps whatever it names; one the SDK cannot carry out is refused".
+#[tokio::test]
+async fn a_moves_narrowing_is_journalled_with_its_plan_which_a_later_run_keeps() {
+    use BridgeProvider::{CctpFast, CctpStandard, Relay};
+    let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
+    let session = s.harness.session_with(s.journal.clone()).await;
+    let sender: &dyn TransactionSender = s.wallet.as_ref();
+    let narrowed = |providers: Vec<BridgeProvider>| s.request.clone().providers(providers);
+    // A provider this crate cannot carry out is refused before any request.
+    let refused = session.move_plan(&narrowed(vec![Relay, "teleport".parse().unwrap()])).await;
+    assert!(matches!(refused, Err(Error::InvalidRequest(_))), "{refused:?}");
+    assert_eq!(s.count("GET", "/v1/moves/quote").await, 0);
+    // A plan taking a provider the move was not narrowed to is neither journalled nor followed.
+    let Err(Error::Verification(error)) = session.move_plan(&narrowed(vec![CctpFast])).await else {
+        panic!("refused")
+    };
+    assert_eq!((error.kind, error.detail), (VerificationKind::Differs, details::MOVE_PLAN));
+    // Named in this crate's order, each once, the venue origins with Relay only.
+    let both = narrowed(vec![CctpStandard, Relay, Relay]);
+    let plan = session.move_plan(&both).await.unwrap();
+    assert_eq!(plan.providers, Some(vec![Relay, CctpStandard]));
+    let asked = s.harness.requests("GET", "/v1/moves/quote").await;
+    let named: Vec<String> = asked
+        .iter()
+        .filter_map(|request| request.url.query_pairs().find(|(name, _)| name == "providers"))
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    assert_eq!(named, ["cctp_fast", "relay,cctp_standard,relay_from_aster,relay_from_lighter"]);
+    // Every later run keeps it, whatever it names: none, another, or none at all, Relay's
+    // bridge included.
+    for other in [s.request.clone(), narrowed(vec![CctpFast])] {
+        assert_eq!(session.move_plan(&other).await.unwrap(), plan);
+    }
+    closed(session.move_funds_with(&narrowed(Vec::new()), Some(sender)).await);
+    assert_eq!(s.count("GET", "/v1/moves/quote").await, 2);
+    let [bridge] = s.bridges().try_into().unwrap();
+    assert_eq!(bridge["provider"], "relay");
+}
+
+/// "a move planned before narrowings, resumed with one, keeps its plan: its bridge goes through
+/// Relay".
+#[tokio::test]
+async fn a_move_planned_before_narrowings_resumed_with_one_keeps_its_plan() {
+    let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
+    let session = s.harness.session_with(s.journal.clone()).await;
+    // As an earlier version journalled it: no narrowing, and before providers, none named.
+    let mut old = serde_json::to_value(session.move_plan(&s.request).await.unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("provider");
+    records::save(&s.journal, &session.record_key("move:move-a:plan"), &old, false).await.unwrap();
+    let sender: &dyn TransactionSender = s.wallet.as_ref();
+    let request = s.request.clone().providers([BridgeProvider::CctpFast]);
+    closed(session.move_funds_with(&request, Some(sender)).await);
+    assert_eq!(s.count("GET", "/v1/moves/quote").await, 1);
+    let [bridge] = s.bridges().try_into().unwrap();
+    assert_eq!(bridge["provider"], "relay");
+}
+
+/// "a move narrowed to LaMarge's makers asks for no bridge: a freed share stays in the wallet,
+/// unallocated with the rest".
+#[tokio::test]
+async fn a_move_narrowed_to_lamarges_makers_asks_for_no_bridge() {
+    // As LaMarge plans a mode naming no provider: the makers' part, the rest unallocated.
+    let quote = quote(Some(one_take()), None, HUNDRED, Some("unsupported"));
+    let mut s = Scenario::lamarge(quote, None).await;
+    s.request = s.request.clone().providers([]);
+    // LaMarge's part ended unpaid, its funding withdrawal's 1 USDC in the wallet.
+    let session = s.harness.session_with(s.journal.clone()).await;
+    let terms = &s.request.terms;
+    let part = Part::new("lamarge", Amount::from(1_000_000u64), Source::Origin);
+    budget::reserve(&session, terms, part).await.unwrap();
+    let freed = Amount::from(1_000_000u64);
+    budget::amend(&session, terms, "lamarge", Amend::Freed(freed)).await.unwrap();
+    let key = session.record_key("move:move-a:freed");
+    records::save(&s.journal, &key, &Freed { amount: freed }, false).await.unwrap();
+    closed(s.run().await);
+    let [asked] = s.harness.requests("GET", "/v1/moves/quote").await.try_into().unwrap();
+    let named = asked.url.query_pairs().find(|(name, _)| name == "providers");
+    assert_eq!(named.map(|(_, value)| value.into_owned()).as_deref(), Some(""));
+    assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
+    assert_eq!(s.closed().unwrap(), closing(HUNDRED + 1_000_000, "unsupported"));
+    // Journalled with a provider an earlier version refuses, never with none it would bridge
+    // through Relay; read back as none.
+    let key = session.record_key("move:move-a:plan");
+    let stored: Value =
+        serde_json::from_slice(&s.journal.load(&key).await.unwrap().unwrap()).unwrap();
+    assert_eq!((&stored["provider"], &stored["providers"]), (&json!("none"), &json!([])));
+    assert_eq!(session.move_plan(&s.request).await.unwrap().provider, None);
+}
+
+/// "a plan without a provider tries each its narrowing allows in turn, the next only once one
+/// answered it has no route, never asking that one again".
+#[tokio::test]
+async fn a_plan_without_a_provider_tries_each_its_narrowing_allows_in_turn() {
+    use BridgeProvider::{CctpFast, Relay};
+    let mut s = Scenario::hypercore(quote(None, None, HUNDRED, Some("provider_unavailable"))).await;
+    s.request = s.request.clone().providers([CctpFast, Relay]);
+    s.edit(|api| api.refusals = vec![refusal("unsupported"), api_error(503, "VENUE_UNAVAILABLE")]);
+    assert_eq!(waiting(s.run().await), MoveWait::Bridge);
+    s.edit(|api| api.refusals = vec![refusal("insufficient_liquidity")]);
+    closed(s.run().await);
+    assert_eq!(s.closed().unwrap(), closing(HUNDRED, "insufficient_liquidity"));
+    let route = format!("/v1/moves/{MOVE}/bridges");
+    let asked: Vec<Value> = s.harness.bodies("POST", &route).await;
+    let ids: Vec<&str> =
+        asked.iter().map(|body| body["client_bridge_id"].as_str().unwrap()).collect();
+    let next = format!("{MOVE}.b.cctp_fast");
+    assert_eq!(ids, [format!("{MOVE}.b").as_str(), &next, &next], "Relay is never asked again");
+    assert_eq!((&asked[0].get("provider"), &asked[1]["provider"]), (&None, &json!("cctp_fast")));
+    assert_eq!(s.budget().await["parts"], json!([]), "no bridge was created");
 }
 
 /// A quote that does not add up to the move's `amount_in` creates nothing.

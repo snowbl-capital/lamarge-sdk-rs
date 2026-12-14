@@ -7,8 +7,11 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::Route;
-use crate::types::{
-    Amount, Bps, BridgeId, ClientId, HyperliquidNonce, MoveId, VenueId, WithdrawalId, open_enum,
+use crate::{
+    Error, Result,
+    types::{
+        Amount, Bps, BridgeId, ClientId, HyperliquidNonce, MoveId, VenueId, WithdrawalId, open_enum,
+    },
 };
 
 open_enum! {
@@ -134,6 +137,37 @@ impl BridgeProvider {
     /// wallet, then that wallet's deposit; a Lighter transfer to Relay's account, which the
     /// session signs once and LaMarge's key sends.
     pub(crate) const ORIGINS: [&str; 2] = ["relay_from_aster", "relay_from_lighter"];
+
+    /// `providers` in [`Self::CARRIED`]'s order, each once: a move's narrowing as sent and
+    /// journalled.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] naming a provider this crate does not carry out.
+    pub(crate) fn narrowing(providers: &[Self]) -> Result<Vec<Self>> {
+        if let Some(other) = providers.iter().find(|provider| !Self::CARRIED.contains(provider)) {
+            let message = format!("bridge provider {other} is not one this crate carries out");
+            return Err(Error::InvalidRequest(message.into()));
+        }
+        Ok(Self::CARRIED.into_iter().filter(|provider| providers.contains(provider)).collect())
+    }
+
+    /// Whether a move narrowed to `narrowed`, every carried provider without it, may bridge
+    /// through this provider.
+    pub(crate) fn allowed(&self, narrowed: Option<&[Self]>) -> bool {
+        Self::CARRIED.contains(self) && narrowed.is_none_or(|list| list.contains(self))
+    }
+
+    /// A move quote's `providers`: the carried providers `narrowed` allows, then the venue
+    /// origins, which extend Relay, when it allows Relay.
+    pub(crate) fn query(narrowed: Option<&[Self]>) -> String {
+        let allowed = Self::CARRIED.iter().filter(|provider| provider.allowed(narrowed));
+        let mut names: Vec<&str> = allowed.map(Self::as_str).collect();
+        if Self::Relay.allowed(narrowed) {
+            names.extend(Self::ORIGINS);
+        }
+        names.join(",")
+    }
 }
 
 open_enum! {

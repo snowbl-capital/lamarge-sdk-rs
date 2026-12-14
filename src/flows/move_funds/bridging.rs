@@ -46,6 +46,8 @@ pub(super) struct BridgePart<'a> {
     pub(super) origin_fee: Amount,
     /// The plan's provider.
     pub(super) provider: BridgeProvider,
+    /// The providers the move was narrowed to; every carried one without it.
+    pub(super) providers: Option<&'a [BridgeProvider]>,
     pub(super) poll_interval: Duration,
     pub(super) arrival_timeout: Duration,
 }
@@ -215,7 +217,7 @@ pub(super) async fn run(
     part: &BridgePart<'_>,
     sender: Option<&dyn TransactionSender>,
 ) -> Result<Placed> {
-    if !BridgeProvider::CARRIED.contains(&part.provider) {
+    if !part.provider.allowed(part.providers) {
         return Err(unsupported(details::BRIDGE_PROVIDER).into());
     }
     let lighter = part.request.from.venue == MoveVenue::Lighter && part.from_wallet.is_none();
