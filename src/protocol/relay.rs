@@ -95,12 +95,14 @@ const fn evm(
 }
 
 /// Wallet tokens a bridge can start from or deliver to.
-pub const WALLETS: [RelayEndpoint; 5] = [
+pub const WALLETS: [RelayEndpoint; 6] = [
     evm("hyperevm", 999, "0xb88339cb7199b77e23db6e890353e22632ba630f", 6),
     evm("polygon", 137, "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb", 6),
     evm("polygon", 137, "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359", 6),
     evm("arbitrum", 42161, "0xaf88d065e77c8cc2239327c5edb3a432268e5831", 6),
     evm("bnb", 56, "0x55d398326f99059ff775485246999027b3197955", 18),
+    // Binance-Peg USDC on BSC, 18 decimals: a wallet delivery to an exchange that credits USDC there.
+    evm("bnb", 56, "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", 18),
 ];
 
 /// `HyperCore` perps USDC: 16 zero bytes, 8 decimals.

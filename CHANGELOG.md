@@ -4,6 +4,12 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-14
+
+### Added
+
+- Binance-Peg USDC on BSC (`0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d`, 18 decimals) as a Relay wallet token (`WALLETS`): a move may deliver to a wallet in it, which only a bridge reaches, as an exchange crediting USDC on BSC takes it. Needs a LaMarge server that accepts it as a wallet endpoint.
+
 ## [0.10.1] - 2026-12-14
 
 ### Added
@@ -156,7 +162,8 @@ Requires a LaMarge server that accepts `mode` and `providers` on move quotes: an
 - Features `aws-lc-rs` (default) and `ring` select the rustls provider.
 - `ClientBuilder::lighter_reads`: the SDK's reads of Lighter's public API go through the caller's `LighterReads`, from its address and within its rate budget.
 
-[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/snowbl-capital/lamarge-sdk-rs/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.10.2
 [0.9.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.9.0
 [0.8.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.8.0
 [0.7.0]: https://github.com/snowbl-capital/lamarge-sdk-rs/releases/tag/v0.7.0
