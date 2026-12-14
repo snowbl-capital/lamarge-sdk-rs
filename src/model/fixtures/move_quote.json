@@ -1,4 +1,5 @@
 {
+  "mode": "fast",
   "lamarge": {
     "route": {
       "funding": "venue",
@@ -24,7 +25,8 @@
         }
       ]
     },
-    "budget": "5000000"
+    "budget": "5000000",
+    "eta_seconds": 60
   },
   "lamarge_unavailable": null,
   "bridge": {
@@ -34,9 +36,30 @@
     "minimum_out": "94500000",
     "account_credit": "94400000",
     "wallet_surplus": "590000",
+    "fees": {
+      "provider": "10000",
+      "gas": null,
+      "origin": "0"
+    },
     "eta_seconds": 12
   },
   "bridge_unavailable": null,
   "unallocated": "0",
-  "unallocated_reason": null
+  "unallocated_reason": null,
+  "amount_out": "99987500",
+  "eta_seconds": 60,
+  "modes": {
+    "fast": {
+      "amount_out": "99987500",
+      "eta_seconds": 60,
+      "lamarge": true,
+      "provider": "relay"
+    },
+    "cheapest": {
+      "amount_out": "99987500",
+      "eta_seconds": 60,
+      "lamarge": true,
+      "provider": "relay"
+    }
+  }
 }

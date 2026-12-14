@@ -173,6 +173,7 @@ impl Mocked {
             ("amount_in", json!("5000000")),
             ("payer", json!(owner)),
             ("conversion", json!({"amount_in": "5002500", "min_out": "5000000"})),
+            ("withdraw", Value::Null),
         ] {
             intent[field] = value;
         }
@@ -354,6 +355,7 @@ async fn a_transfer_with_a_sender_posts_its_conversion_and_converts_first() {
         ("max_parts", json!(8)),
         ("max_fee_bps", Value::Null),
         ("from_dex", Value::Null),
+        ("withdraw", Value::Null),
         ("then", Value::Null),
         ("move_id", Value::Null),
         ("previous_transfer_id", Value::Null),

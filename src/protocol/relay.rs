@@ -29,6 +29,8 @@ pub(crate) const DEPOSITORY: Address = address!("4cd00e387622c35bddb9b4c962c1364
 /// `HyperCore`'s depository account, which receives the payer's `SendAsset`.
 pub(crate) const HYPERLIQUID_DEPOSITORY: Address =
     address!("66cf0aace1b4e562593bec10ec7868fba9932224");
+/// Relay's Lighter account, which a Lighter origin's transfer pays, as its `/chains` names it.
+pub(crate) const LIGHTER_DEPOSITORY: u64 = 731_033;
 /// The router that runs destination calls and executes EVM payouts, on every EVM chain.
 pub(crate) const ROUTER: Address = address!("0729e2a4716d9f7dd17858d5d504426d228697f7");
 /// The solver every order names: it is credited the deposit and owes the fill or the refund.
@@ -147,10 +149,56 @@ pub(crate) fn account_minimum(venue: &MoveVenue) -> U256 {
 pub const ACCOUNT_MINIMUMS: [(MoveVenue, U256); 1] =
     [(MoveVenue::Polymarket, U256::from_limbs([5_000_000, 0, 0, 0]))];
 
-/// Venue accounts a bridge debits: `HyperCore` only (Polymarket and GMX first move to the
-/// payer's wallet).
+/// Venue accounts a bridge debits: `HyperCore`, and Lighter by a transfer to Relay's account
+/// (Polymarket, GMX and Aster first move to the payer's wallet).
 pub(crate) fn is_origin(venue: &MoveVenue) -> bool {
-    *venue == MoveVenue::Hyperliquid
+    matches!(venue, MoveVenue::Hyperliquid | MoveVenue::Lighter)
+}
+
+/// The transfer a Lighter origin's payer signs: `amount` and Lighter's `fee` from its `account`
+/// to Relay's pinned account, through LaMarge's key `api_key` at `nonce`, its memo the order's id,
+/// so that it pays that one order.
+pub(crate) fn bridge_lighter_transfer(
+    order: B256,
+    account: u64,
+    api_key: u8,
+    nonce: u64,
+    amount: u64,
+    fee: u64,
+) -> super::lighter::Transfer {
+    super::lighter::Transfer {
+        nonce,
+        from: account,
+        from_route: super::lighter::COLLATERAL_ROUTE,
+        api_key,
+        to: LIGHTER_DEPOSITORY,
+        to_route: super::lighter::COLLATERAL_ROUTE,
+        asset: super::lighter::USDC_ASSET,
+        amount,
+        fee,
+        memo: order.0,
+    }
+}
+
+/// The transfer a Lighter origin's payer signs for the order `checked`, rebuilt from the caller's
+/// own terms (its account, `amount_in`) and LaMarge's pinned `key_index` at the key's `nonce`,
+/// Lighter's `fee` (1 USDC at most) on top, equal to the `message` the server names; signable
+/// until 30 s before the order's deadline.
+pub(crate) fn lighter_payload(
+    checked: Checked,
+    expect: &Expectation<'_>,
+    (key_index, nonce, fee): (u8, u64, U256),
+    message: Option<&str>,
+) -> Result<Verified, VerificationError> {
+    let units =
+        |amount: U256| u64::try_from(amount).map_err(|_| differs(details::LIGHTER_TRANSFER));
+    let account = expect.payer_account.ok_or(differs(details::LIGHTER_TRANSFER))?;
+    ensure(fee <= deployments::LIGHTER_MAX_TAKER_FEE, details::LIGHTER_TRANSFER)?;
+    let (amount, fee) = (units(expect.amount_in)?, units(fee)?);
+    let transfer = bridge_lighter_transfer(checked.id, account, key_index, nonce, amount, fee);
+    let text = super::lighter::transfer_message(&transfer, deployments::LIGHTER.id);
+    ensure(message == Some(text.as_str()), details::LIGHTER_TRANSFER)?;
+    Ok(Verified::text(text, expect.payer, Some(i64::from(checked.deadline) - 30)))
 }
 
 /// Venue accounts credited through calls the router runs, rather than a plain payout.
@@ -564,6 +612,9 @@ pub(crate) struct Expectation<'a> {
     pub(crate) min_out: U256,
     /// Polymarket, GMX, Aster accounts: the least the account is credited.
     pub(crate) credit: Option<U256>,
+    /// A Lighter origin's account index, the payer's, as Lighter shows it owned: the order
+    /// refunds there only to it.
+    pub(crate) payer_account: Option<u64>,
 }
 
 /// An order the checks accepted.
@@ -611,8 +662,12 @@ pub(crate) fn check_bridge_order(
     // Relay always offers a `HyperCore` refund besides the move's own chains.
     let chains = [origin.chain, destination.chain, HYPERCORE.chain];
     for (index, refund) in input.refunds.iter().enumerate() {
-        let to_payer = refund.chain_id != LIGHTER.chain
-            && address_text(&refund.recipient) == Some(expect.payer);
+        // On Lighter, the payer is its account index: a Lighter origin's own.
+        let to_payer = if refund.chain_id == LIGHTER.chain {
+            expect.payer_account.is_some_and(|index| refund.recipient == index.to_string())
+        } else {
+            address_text(&refund.recipient) == Some(expect.payer)
+        };
         let to_recipient = refund.chain_id == destination.chain
             && expect.recipient.is(&refund.recipient, destination);
         let checks = ensure(
@@ -661,8 +716,8 @@ pub(crate) fn check_bridge_order(
     Ok(Checked { id, deadline })
 }
 
-/// A wallet-origin bridge's transactions: an `approve` of `amount` to the depository, needed
-/// only when the allowance is short, then the deposit.
+/// A wallet-origin bridge's transactions: an `approve` of `amount` to `spender`, needed only
+/// when the allowance is short, then the deposit to `spender`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Transactions {
@@ -670,9 +725,12 @@ pub struct Transactions {
     pub chain_id: u64,
     /// The token deposited.
     pub token: Address,
+    /// The provider's pinned contract the deposit goes to and the `approve` names: Relay's
+    /// depository, or CCTP's `TokenMessengerV2`.
+    pub spender: Address,
     /// The `approve` calldata, to `token`.
     pub approve: Bytes,
-    /// The deposit calldata, to Relay's depository.
+    /// The deposit calldata, to `spender`.
     pub deposit: Bytes,
 }
 
@@ -687,6 +745,7 @@ pub fn bridge_transactions(
     Some(Transactions {
         chain_id: origin.chain_id,
         token,
+        spender: DEPOSITORY,
         approve: typed::approveCall { spender: DEPOSITORY, amount }.abi_encode().into(),
         deposit: typed::depositErc20Call { depositor: payer, currency: token, amount, id }
             .abi_encode()

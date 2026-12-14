@@ -25,10 +25,12 @@ use crate::{
     api::{DirectRequest, MoveQuery, MoveRecipient, MoveRequest},
     deployments,
     model::{
-        BridgeState, BridgeUnavailable, ConversionState, DirectState, FillState, Funding, Move,
-        MoveEndpoint, MoveVenue, Route, TransferIntent, WithdrawalState,
+        ArrivalState, BridgeFees, BridgeProvider, BridgeState, BridgeUnavailable, ConversionState,
+        DirectState, FillState, Funding, Move, MoveEndpoint, MoveMode, MoveVenue, Route,
+        TransferIntent, WithdrawalState,
     },
     protocol::{
+        aster,
         checks::details::{self, changed, differs, unsupported},
         fees, relay,
     },
@@ -52,6 +54,8 @@ pub struct MoveFundsRequest {
     recipient: MoveRecipient,
     poll_interval: Duration,
     arrival_timeout: Duration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<MoveMode>,
 }
 
 impl MoveFundsRequest {
@@ -70,7 +74,16 @@ impl MoveFundsRequest {
             recipient,
             poll_interval: Duration::from_secs(2),
             arrival_timeout: Duration::from_secs(600),
+            mode: None,
         })
+    }
+
+    /// The first quote's mode, [`MoveMode::Fast`] when unset. A plan already
+    /// journalled keeps its own.
+    #[must_use]
+    pub fn mode(mut self, mode: MoveMode) -> Self {
+        self.mode = Some(mode);
+        self
     }
 
     /// Between reads while something arrives.
@@ -108,6 +121,14 @@ pub struct MovePlan {
     pub reason: Option<String>,
     /// Why no bridge leaves the origin at all, whatever the amount.
     pub blocked: Option<BridgeUnavailable>,
+    /// The bridge provider the plan takes; `None` when it priced no bridge, or for a plan
+    /// journalled before providers were named, both bridged through Relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<BridgeProvider>,
+    /// Its bridge's fees as quoted, in the destination token's base units (`origin`: Aster's
+    /// withdrawal fee); `None` when it priced no bridge, or for a plan journalled before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fees: Option<BridgeFees>,
 }
 
 /// How a move run ended.
@@ -206,6 +227,30 @@ fn delivery_floor(to: &VenueId, least: U256) -> Result<U256> {
     Ok(out)
 }
 
+/// What a Lighter origin's transfer carries of `external`, the part less Lighter's fee in the plan
+/// (its bridge quote's `fees.origin`, in the destination's units), and that fee: the bridge's
+/// floor still covers the whole part. Without a priced fee, or one taking the whole part, nothing
+/// is sent and the part is unallocated.
+fn lighter_part(
+    plan: &MovePlan,
+    terms: &MoveRequest,
+    external: U256,
+    unplaced: &mut Unplaced,
+) -> Result<Option<(U256, U256)>> {
+    let Some(fees) = &plan.fees else {
+        unplaced.add(external, BridgeUnavailable::ProviderUnavailable.as_str());
+        return Ok(None);
+    };
+    let units = relay::relay_endpoint(&terms.to, false)?.units;
+    let decimals = units.saturating_sub(deployments::LIGHTER.decimals);
+    let fee = fees.origin.get() / U256::from(10u8).pow(U256::from(decimals));
+    if external <= fee {
+        unplaced.add(external, BridgeUnavailable::BelowMinimum.as_str());
+        return Ok(None);
+    }
+    Ok(Some((external - fee, fee)))
+}
+
 fn client_id(text: String) -> Result<ClientId> {
     ClientId::new(text).map_err(|_| differs(details::CLIENT_REQUEST_ID).into())
 }
@@ -256,6 +301,8 @@ impl Session {
         if let Some(bps) = terms.max_fee_bps {
             query = query.max_fee_bps(bps);
         }
+        // A request naming no mode gets the plan from before modes: Relay only, nothing ranked.
+        query = query.mode(request.mode.clone().unwrap_or(MoveMode::Fast));
         let quote = self.moves().quote(&query).await?;
         let budget = quote.lamarge.as_ref().map_or(Amount::ZERO, |part| part.budget);
         let bridged = quote.bridge.as_ref().map_or(U256::ZERO, |bridge| bridge.amount_in.get());
@@ -284,6 +331,8 @@ impl Session {
             unallocated: if passing { Amount::ZERO } else { quote.unallocated },
             reason: reason.flatten(),
             blocked,
+            fees: quote.bridge.as_ref().map(|bridge| bridge.fees.clone()),
+            provider: quote.bridge.map(|bridge| bridge.provider),
         })
     }
 
@@ -339,11 +388,13 @@ struct MoveRun<'a> {
     sender: Option<&'a dyn TransactionSender>,
 }
 
-/// One bridge to place: its id, amount, and whether it leaves the payer's wallet.
+/// One bridge to place: its id, amount, whether it leaves the payer's wallet, and what the
+/// origin's withdrawal there cost on top (Aster's fee).
 struct Leg {
     id: ClientId,
     amount: U256,
     from_wallet: bool,
+    origin_fee: U256,
 }
 
 /// What LaMarge's part left in the payer's wallet once it ended unpaid: its share of the move is
@@ -366,6 +417,15 @@ struct Unplaced {
 }
 
 impl Unplaced {
+    /// A leg its bridge refused: what it took from the origin. What Aster's withdrawal put in the
+    /// payer's BSC wallet stays there, said so: a move from that wallet carries it later.
+    fn refused(&mut self, leg: &Leg, why: &str, aster: bool) {
+        self.add(leg.amount + leg.origin_fee, why);
+        if aster && leg.from_wallet {
+            self.reason = Some("left_in_wallet".to_owned());
+        }
+    }
+
     /// Adds `amount`, the reason of the first amount added kept.
     fn add(&mut self, amount: U256, why: &str) {
         if amount.is_zero() {
@@ -382,6 +442,33 @@ enum Moved {
     Refused,
     /// Not final: a wait to end the run on, or none to read again.
     Waiting(Option<MoveWait>),
+}
+
+/// Aster's payouts on BSC carry at most eight decimals: in its 18-decimal USDT, multiples of this.
+const ASTER_PAYOUT_STEP: U256 = U256::from_limbs([10_000_000_000, 0, 0, 0]);
+
+/// A move's Aster withdrawal another store recorded, which this one only follows.
+#[derive(Serialize, Deserialize)]
+struct Following {}
+
+/// Where one pass of the move's Aster withdrawal left it.
+enum Withdrawn {
+    /// Recorded: followed to its arrival.
+    Recorded,
+    /// Nothing left Aster, for this lasting reason.
+    Ended(&'static str),
+    /// Another store's withdrawal for the move is recorded.
+    Following,
+}
+
+/// Where a move's Aster withdrawal stands for its bridge.
+enum AsterOut {
+    /// What arrived in the BSC wallet, and Aster's fee on top of it.
+    Arrived(U256, U256),
+    /// Nothing for the bridge, for this lasting reason.
+    Ended(&'static str),
+    /// A wait to end the run on.
+    Wait(MoveWait),
 }
 
 /// Why LaMarge's part stopped short of an outcome.
@@ -463,41 +550,39 @@ impl MoveRun<'_> {
                 .and_then(|rest| rest.checked_sub(lamarge))
                 .ok_or(differs(details::MOVE_PLAN))?;
             let recovered = freed.map_or(U256::ZERO, Amount::get);
-            let leg = |suffix: &str, amount: U256, from_wallet: bool| -> Result<Leg> {
-                Ok(Leg { id: client_id(format!("{move_id}.{suffix}"))?, amount, from_wallet })
+            let leg = |suffix: &str, amount: U256, from_wallet: bool, origin_fee: U256| {
+                let id = client_id(format!("{move_id}.{suffix}"))?;
+                Ok::<_, Error>(Leg { id, amount, from_wallet, origin_fee })
             };
             let origin = &terms.from.venue;
             let mut legs = Vec::new();
-            if matches!(origin, MoveVenue::Lighter | MoveVenue::Aster) {
-                unplaced.add(external, BridgeUnavailable::Unsupported.as_str());
-            } else if let Some(blocked) = &plan.blocked {
+            if let Some(blocked) = &plan.blocked {
                 // No bridge leaves this origin: a freed LaMarge share stays unallocated; only
                 // what reached the wallet is bridged.
                 unplaced.add(external, blocked.as_str());
-                legs.push(leg("r", recovered, true)?);
-            } else if matches!(origin, MoveVenue::Polymarket | MoveVenue::Gmx) {
-                // The plan priced no bridge for a freed share: what of it never left the origin
-                // stays there, never withdrawn for a bridge LaMarge may refuse.
-                let share = self.wallet_share(&plan, freed, external).await?;
-                let unpriced = external.checked_sub(share).ok_or(differs(details::MOVE_PLAN))?;
-                unplaced.add(unpriced, "lamarge_unpaid");
-                let external = share;
-                let moved = match self.to_wallet(move_id, external).await? {
-                    Ok(moved) => moved,
-                    Err(wait) => return Ok(Self::pending(move_id, wait)),
-                };
-                if moved < external {
-                    unplaced.add(external, "withdrawal_refused");
+                legs.push(leg("r", recovered, true, U256::ZERO)?);
+            } else if matches!(origin, MoveVenue::Polymarket | MoveVenue::Gmx | MoveVenue::Aster) {
+                let (moved, fee) =
+                    match self.withdrawn(move_id, &plan, freed, external, &mut unplaced).await? {
+                        Ok(moved) => moved,
+                        Err(wait) => return Ok(Self::pending(move_id, wait)),
+                    };
+                legs.push(leg("b", moved + recovered, true, fee)?);
+            } else if *origin == MoveVenue::Lighter {
+                if let Some((amount, fee)) = lighter_part(&plan, terms, external, &mut unplaced)? {
+                    legs.push(leg("b", amount, false, fee)?);
                 }
-                legs.push(leg("b", moved + recovered, true)?);
             } else {
-                legs.push(leg("b", external, false)?);
-                legs.push(leg("r", recovered, true)?);
+                legs.push(leg("b", external, false, U256::ZERO)?);
+                legs.push(leg("r", recovered, true, U256::ZERO)?);
             }
+            let provider = plan.provider.clone().unwrap_or(BridgeProvider::Relay);
             let mut prepared = false;
             for leg in legs.iter().filter(|leg| !leg.amount.is_zero()) {
-                match self.place(move_id, leg, wallet).await? {
-                    Placed::Refused(why) => unplaced.add(leg.amount, &why),
+                match self.place(move_id, leg, wallet, &provider).await? {
+                    Placed::Refused(why) => {
+                        unplaced.refused(leg, &why, *origin == MoveVenue::Aster);
+                    }
                     Placed::Bridge(bridge) => prepared |= bridge.state == BridgeState::Prepared,
                     Placed::Waiting(wait) => return Ok(Self::pending(move_id, wait)),
                 }
@@ -772,9 +857,242 @@ impl MoveRun<'_> {
         if self.terms().from.venue == MoveVenue::Gmx { "gmx" } else { "withdrawal" }
     }
 
-    /// Moves `amount` from a Polymarket or GMX origin to the payer's wallet there, under the move:
-    /// a Polymarket withdrawal LaMarge relays, or GMX's own `transferOut` the sender sends. What
-    /// it credited once relayed or confirmed, zero when refused, failed or expired.
+    /// What a Polymarket, GMX or Aster origin moved to the payer's wallet for the bridge, and
+    /// Aster's fee on top of it, what it left unallocated added to `unplaced`.
+    async fn withdrawn(
+        &self,
+        move_id: MoveId,
+        plan: &MovePlan,
+        freed: Option<Amount>,
+        external: U256,
+        unplaced: &mut Unplaced,
+    ) -> Result<std::result::Result<(U256, U256), MoveWait>> {
+        // The plan priced no bridge for a freed share: what of it never left the origin stays
+        // there, never withdrawn for a bridge LaMarge may refuse.
+        let share = self.wallet_share(plan, freed, external).await?;
+        let unpriced = external.checked_sub(share).ok_or(differs(details::MOVE_PLAN))?;
+        unplaced.add(unpriced, "lamarge_unpaid");
+        if self.terms().from.venue == MoveVenue::Aster {
+            return self.aster_withdrawn(move_id, plan, share, unplaced).await;
+        }
+        let moved = match self.to_wallet(move_id, share).await? {
+            Ok(moved) => moved,
+            Err(wait) => return Ok(Err(wait)),
+        };
+        if moved < share {
+            unplaced.add(share, "withdrawal_refused");
+        }
+        Ok(Ok((moved, U256::ZERO)))
+    }
+
+    /// From Aster, the part `share` less Aster's fee reaches the BSC wallet, the bridge's floor
+    /// still covering the whole part, once it arrived there: what arrived and the fee, what it
+    /// left unallocated added to `unplaced`.
+    async fn aster_withdrawn(
+        &self,
+        move_id: MoveId,
+        plan: &MovePlan,
+        share: U256,
+        unplaced: &mut Unplaced,
+    ) -> Result<std::result::Result<(U256, U256), MoveWait>> {
+        if share.is_zero() {
+            return Ok(Ok((U256::ZERO, U256::ZERO)));
+        }
+        Ok(Ok(match self.aster_to_wallet(move_id, plan, share).await? {
+            AsterOut::Arrived(moved, fee) => {
+                // Below Aster's eight decimals, or another store's smaller withdrawal: the rest
+                // stays on Aster.
+                let rest = share.saturating_sub(moved + fee);
+                let why =
+                    if rest < ASTER_PAYOUT_STEP { "below_minimum" } else { "withdrawal_recorded" };
+                unplaced.add(rest, why);
+                (moved, fee)
+            }
+            AsterOut::Ended(reason) => {
+                unplaced.add(share, reason);
+                // Aster's payout may still land in the payer's BSC wallet: the move says so,
+                // whatever came before.
+                if reason == "arrival_unseen" {
+                    unplaced.reason = Some(reason.to_owned());
+                }
+                (U256::ZERO, U256::ZERO)
+            }
+            AsterOut::Wait(wait) => return Ok(Err(wait)),
+        }))
+    }
+
+    /// Withdraws from Aster to the session's BSC wallet once for the move, as
+    /// [`aster_withdrawal`](Self::aster_withdrawal) decides for `share`, then follows the move's
+    /// Aster withdrawal to its own arrival there (its `arrival`, the server's reading of Aster's
+    /// payout). A withdrawal the move already shows, another store's included, is followed
+    /// without preparing or signing anything, as is one another store recorded meanwhile
+    /// (`withdrawal_recorded`). A refusal for the payer's BNB (`gas_short`) withdraws nothing;
+    /// one never seen arriving ends the move (`arrival_unseen`) rather than wait.
+    async fn aster_to_wallet(
+        &self,
+        move_id: MoveId,
+        plan: &MovePlan,
+        share: U256,
+    ) -> Result<AsterOut> {
+        let (session, terms) = (self.session, self.terms());
+        let name = self.wallet_part();
+        let following = session.record_key(&format!("withdrawal:{move_id}.w:following"));
+        let ended = |reason: &'static str| async move {
+            budget::amend(session, terms, name, Amend::Release).await?;
+            Ok::<_, Error>(AsterOut::Ended(reason))
+        };
+        let mut decided = None;
+        let deadline = Instant::now() + self.request.arrival_timeout;
+        loop {
+            let current = session.moves().get(move_id).await?;
+            match current.withdrawals.iter().find_map(|part| part.arrival.clone()) {
+                Some(arrival) if arrival.state == ArrivalState::Arrived => {
+                    let (moved, fee) = (arrival.amount.get(), arrival.fee.get());
+                    let part = Part::new(name, Amount::new(moved + fee), Source::Origin);
+                    budget::reserve(session, terms, part).await?;
+                    budget::amend(session, terms, name, Amend::Credit(arrival.amount)).await?;
+                    return Ok(AsterOut::Arrived(moved, fee));
+                }
+                Some(arrival) if arrival.state == ArrivalState::Unseen => {
+                    return ended("arrival_unseen").await;
+                }
+                Some(_) => {}
+                None => {
+                    // The withdrawal another store recorded no longer shows: refused, nothing
+                    // left Aster.
+                    if records::load::<Following>(session.journal(), &following).await?.is_some() {
+                        return ended("withdrawal_refused").await;
+                    }
+                    let (out, fee) = match decided {
+                        Some(decided) => decided,
+                        None => match self.aster_withdrawal(move_id, plan, share).await? {
+                            Ok((out, fee)) => {
+                                let part = Part::new(name, Amount::new(out + fee), Source::Origin);
+                                budget::reserve(session, terms, part).await?;
+                                *decided.insert((out, fee))
+                            }
+                            Err(reason) => return Ok(AsterOut::Ended(reason)),
+                        },
+                    };
+                    match self.aster_withdraw(move_id, out, fee).await? {
+                        Withdrawn::Recorded => {}
+                        Withdrawn::Ended(reason) => return ended(reason).await,
+                        // Another store's withdrawal for the move: only followed from now on,
+                        // never signed again.
+                        Withdrawn::Following => {
+                            records::save(session.journal(), &following, &Following {}, true)
+                                .await?;
+                        }
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                return Ok(AsterOut::Wait(MoveWait::Withdrawal));
+            }
+            tokio::time::sleep(self.request.poll_interval).await;
+        }
+    }
+
+    /// One pass of the move's Aster withdrawal `<move>.w` of `amount` to BSC, at most `fee` on top.
+    async fn aster_withdraw(&self, move_id: MoveId, amount: U256, fee: U256) -> Result<Withdrawn> {
+        use crate::error::{ErrorCode, Reason};
+        let id = client_id(format!("{move_id}.w"))?;
+        let request = super::WithdrawalRequest::new(
+            id,
+            VenueId::Aster,
+            Amount::new(amount),
+            super::WithdrawTo::Signer,
+        )
+        .move_id(move_id)
+        .chain(aster::CHAIN_ID)
+        .max_fee(Amount::new(fee));
+        Ok(match self.session.withdraw(&request).await {
+            Ok(withdrawal) if withdrawal.state == WithdrawalState::Refused => {
+                Withdrawn::Ended("withdrawal_refused")
+            }
+            Ok(_) => Withdrawn::Recorded,
+            Err(Error::WithdrawalRefused { .. }) => Withdrawn::Ended("withdrawal_refused"),
+            Err(error)
+                if matches!(
+                    error.code(),
+                    Some(ErrorCode::VenueRejected | ErrorCode::WithdrawalExpired)
+                ) =>
+            {
+                Withdrawn::Ended("withdrawal_refused")
+            }
+            // Nothing was recorded.
+            Err(error) if error.api().and_then(|api| api.reason()) == Some(&Reason::GasShort) => {
+                Withdrawn::Ended("gas_short")
+            }
+            Err(error)
+                if error.api().and_then(|api| api.reason())
+                    == Some(&Reason::WithdrawalRecorded) =>
+            {
+                Withdrawn::Following
+            }
+            Err(error) => return Err(error),
+        })
+    }
+
+    /// How an Aster origin withdraws the part `amount` to the session's BSC wallet: what arrives
+    /// there and Aster's fee on top, as the withdrawal signed for the move, if any, else the part
+    /// less Aster's BSC fee read now, floored to the eight decimals Aster pays out. A lasting reason, withdrawing nothing, when the plan priced
+    /// no bridge, that fee alone breaks the part's floor or exceeds the plan's, or the chain's
+    /// withdrawable is short.
+    async fn aster_withdrawal(
+        &self,
+        move_id: MoveId,
+        plan: &MovePlan,
+        amount: U256,
+    ) -> Result<std::result::Result<(U256, U256), &'static str>> {
+        let id = client_id(format!("{move_id}.w"))?;
+        if let Some((out, max_fee)) = super::withdraw::journalled(self.session, &id).await? {
+            // Signed once: that withdrawal, never another.
+            let fee = max_fee.map_or(U256::ZERO, Amount::get);
+            let signed = out.get().checked_add(fee).filter(|signed| *signed <= amount);
+            if signed.is_none_or(|signed| amount - signed >= ASTER_PAYOUT_STEP) {
+                return Err(changed(details::MOVE_PLAN).into());
+            }
+            return Ok(Ok((out.get(), fee)));
+        }
+        // No bridge priced: Aster's fee could not be checked against the plan, and nothing may
+        // carry what reached the wallet.
+        if plan.fees.is_none() {
+            return Ok(Err(BridgeUnavailable::ProviderUnavailable.as_str()));
+        }
+        let chains = self.session.withdrawals().chains(&VenueId::Aster).await?;
+        let Some(bsc) = chains.chains.iter().find(|chain| chain.chain_id == aster::CHAIN_ID) else {
+            return Ok(Err("withdrawal_refused"));
+        };
+        // Aster pays out at most eight decimals: the part less its fee, so floored, is what
+        // arrives, exactly.
+        let fee = bsc.fee.get();
+        let out = amount.saturating_sub(fee);
+        let out = out - out % ASTER_PAYOUT_STEP;
+        if out.is_zero() {
+            return Ok(Err(BridgeUnavailable::BelowMinimum.as_str()));
+        }
+        // Bridges deliver dollar stablecoins: what arrives, at most one destination unit a
+        // dollar, must still cover the part's floor.
+        let terms = self.terms();
+        let units = relay::relay_endpoint(&terms.to, false)?.units;
+        let decimals = deployments::ASTER.decimals.saturating_sub(units);
+        let scale = U256::from(10u8).pow(U256::from(decimals));
+        let floor = relay::part_floor(amount, terms.min_out.get(), terms.amount_in.get())
+            .ok_or(differs(details::MOVE_PLAN))?;
+        let priced = plan.fees.as_ref().map(|fees| fees.origin.get().saturating_mul(scale));
+        if out / scale < floor || priced.is_some_and(|priced| fee > priced) {
+            return Ok(Err(BridgeUnavailable::Slippage.as_str()));
+        }
+        if out + fee > bsc.withdrawable.get() {
+            return Ok(Err("withdrawal_refused"));
+        }
+        Ok(Ok((out, fee)))
+    }
+
+    /// Moves `amount` from a Polymarket or GMX origin to the payer's wallet there, under the
+    /// move: a Polymarket withdrawal LaMarge relays, or GMX's own `transferOut` the sender sends.
+    /// What it credited once relayed or confirmed, zero when refused, failed or expired.
     async fn to_wallet(
         &self,
         move_id: MoveId,
@@ -786,14 +1104,14 @@ impl MoveRun<'_> {
         let (session, terms) = (self.session, self.terms());
         let gmx = terms.from.venue == MoveVenue::Gmx;
         let name = self.wallet_part();
-        budget::reserve(session, terms, Part::new(name, Amount::new(amount), Source::Origin))
-            .await?;
+        let part = Part::new(name, Amount::new(amount), Source::Origin);
+        budget::reserve(session, terms, part).await?;
         let deadline = Instant::now() + self.request.arrival_timeout;
         loop {
             let moved = if gmx {
                 self.gmx_withdrawal(move_id, amount).await?
             } else {
-                self.polymarket_withdrawal(move_id, amount).await?
+                self.venue_withdrawal(move_id, amount).await?
             };
             match moved {
                 Moved::Credited => {
@@ -814,7 +1132,7 @@ impl MoveRun<'_> {
     }
 
     /// One pass of the Polymarket withdrawal `<move>.w` to the signer.
-    async fn polymarket_withdrawal(&self, move_id: MoveId, amount: U256) -> Result<Moved> {
+    async fn venue_withdrawal(&self, move_id: MoveId, amount: U256) -> Result<Moved> {
         let id = client_id(format!("{move_id}.w"))?;
         let withdrawal = super::WithdrawalRequest::new(
             id,
@@ -870,6 +1188,7 @@ impl MoveRun<'_> {
         move_id: MoveId,
         leg: &Leg,
         wallet: Option<(u64, Address)>,
+        provider: &BridgeProvider,
     ) -> Result<Placed> {
         let from_wallet = if leg.from_wallet {
             Some(wallet.ok_or(unsupported(details::BRIDGE_ORIGIN))?)
@@ -889,6 +1208,8 @@ impl MoveRun<'_> {
                 id,
                 amount_in: Amount::new(leg.amount),
                 from_wallet,
+                origin_fee: Amount::new(leg.origin_fee),
+                provider: provider.clone(),
                 poll_interval: self.request.poll_interval,
                 arrival_timeout: self.request.arrival_timeout,
             };

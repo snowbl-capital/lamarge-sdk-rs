@@ -1427,7 +1427,7 @@
             "session": []
           }
         ],
-        "description": "What LaMarge's makers fill now and what an external bridge would carry of the rest, at the floor rate `min_out / amount_in` ([moves](/how-it-works#moves-and-bridges)). A plan, not a reservation: each part is quoted again before signing. A refusal only LaMarge's part meets (no route, no liquidity, an Aster account without a deposit…) is `lamarge_unavailable`; the bridge's, `bridge_unavailable`.",
+        "description": "What LaMarge's makers fill now and what an external bridge would carry of the rest, at the floor rate `min_out / amount_in` ([moves](/how-it-works#moves-and-bridges)), against one bridge of the whole amount: under `mode`, the plan that delivers the most. A plan, not a reservation: each part is quoted again before signing. A refusal only LaMarge's part meets (no route, no liquidity, an Aster account without a deposit…) is `lamarge_unavailable`; the bridge's, `bridge_unavailable`. `modes` gives each mode's plan, what it delivers and when.",
         "parameters": [
           {
             "name": "from",
@@ -1516,6 +1516,22 @@
             "schema": {
               "$ref": "#/components/schemas/FeeBps"
             }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/MoveMode"
+            }
+          },
+          {
+            "name": "providers",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "example": "relay"
+            },
+            "description": "With `mode`: the bridge providers (`BridgeProvider`) the client can carry out, comma-separated; the plan takes no other, and names this server does not know are left out. `relay` when omitted, as for a client naming none. Beside them, the venue origins the client carries a Relay bridge from through the venue's own step, with `relay`: `relay_from_aster`, an Aster withdrawal to the payer's BSC wallet, then that wallet's deposit; `relay_from_lighter`, a Lighter transfer to Relay's account the payer signs and LaMarge's key sends. A client naming none is never planned a bridge from Aster or Lighter."
           }
         ],
         "responses": {
@@ -1753,7 +1769,7 @@
             "session": []
           }
         ],
-        "description": "Quotes the external bridge for `amount_in` of the move, from a Hyperliquid or wallet origin or, with `from_wallet`, from the payer's wallet on the origin chain (after a withdrawal from Polymarket or GMX), and returns its order to check and sign. The move's bridges not `failed`, `expired` or `refunded` stay within its `amount_in`. The same `client_bridge_id` and terms return the bridge.",
+        "description": "Quotes the external bridge (`provider`, Relay by default) for `amount_in` of the move, from a Hyperliquid or wallet origin or, with `from_wallet`, from the payer's wallet on the origin chain (after a withdrawal from Polymarket, GMX or, where LaMarge reads BSC, Aster, `origin_fee` naming that withdrawal's fee), or from a Lighter account by a transfer to Relay's account (`lighter`, `origin_fee` Lighter's fee), and returns its order to check and sign. What the move's bridges not `failed`, `expired` or `refunded` take from the origin, `origin_fee` included, stays within its `amount_in`. The same `client_bridge_id` and terms return the bridge.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1786,7 +1802,7 @@
             }
           },
           "400": {
-            "description": "`VALIDATION_ERROR`: no bridge leaves this origin (Lighter, Aster, or Polymarket and GMX without `from_wallet`), or `from_wallet` is not a token on the origin's chain; `reason` `unsupported` when the bridge provider refuses the route.",
+            "description": "`VALIDATION_ERROR`: no bridge leaves this origin (Polymarket, GMX and Aster without `from_wallet`, Aster where LaMarge reads no BSC node, a Lighter payer without an account), `from_wallet` is not a token on the origin's chain, or `origin_fee` comes without `from_wallet` from a venue other than Lighter, or is missing from Lighter; `reason` `unsupported` when the bridge provider refuses the route.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1993,33 +2009,49 @@
         "tags": [
           "Transfers"
         ],
-        "summary": "Submit a HyperCore bridge's signatures",
+        "summary": "Submit a HyperCore or Lighter bridge's signatures",
         "operationId": "signBridge",
         "security": [
           {
             "session": []
           }
         ],
-        "description": "The payer's signatures of the order's nonce mapping and of the `SendAsset` to the provider's depository from the bridge's `source_dex`, as the SDK rebuilds them from the order. LaMarge registers the mapping, then relays the send as a withdrawal (`withdrawal_id`). Resubmitting the same signatures returns the bridge.",
+        "description": "From HyperCore: the payer's signatures of the order's nonce mapping and of the `SendAsset` to the provider's depository from the bridge's `source_dex`, as the SDK rebuilds them from the order. LaMarge registers the mapping, then relays the send as a withdrawal (`withdrawal_id`). From Lighter: `l1_signature`, the payer's `personal_sign` of `lighter.message`, the transfer to Relay's account whose memo is the order's id; LaMarge's key signs and sends it, again until Lighter shows it, never another for the bridge. Resubmitting the same signatures returns the bridge.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "required": [
-                  "authorization",
-                  "send_asset"
-                ],
-                "properties": {
-                  "authorization": {
-                    "$ref": "#/components/schemas/Signature"
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "authorization",
+                      "send_asset"
+                    ],
+                    "properties": {
+                      "authorization": {
+                        "$ref": "#/components/schemas/Signature"
+                      },
+                      "send_asset": {
+                        "$ref": "#/components/schemas/Signature"
+                      }
+                    },
+                    "additionalProperties": false
                   },
-                  "send_asset": {
-                    "$ref": "#/components/schemas/Signature"
+                  {
+                    "type": "object",
+                    "required": [
+                      "l1_signature"
+                    ],
+                    "properties": {
+                      "l1_signature": {
+                        "$ref": "#/components/schemas/Signature"
+                      }
+                    },
+                    "additionalProperties": false
                   }
-                },
-                "additionalProperties": false
+                ]
               }
             }
           }
@@ -2052,7 +2084,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "`STATE_CONFLICT`: the bridge is not a HyperCore one awaiting signatures, its mapping is being registered (`Retry-After`), or the send is refused as a withdrawal would be (an earlier transfer unresolved or still being sent (`Retry-After`), margin short, nonce used); `FILL_IN_PROGRESS` with `reason` `withdrawal_unsigned`: another transfer signed at once from Hyperliquid awaits its signatures (`Retry-After`).",
+            "description": "`STATE_CONFLICT`: the bridge is not a HyperCore or Lighter one awaiting signatures, its mapping is being registered (`Retry-After`), or the send is refused as a withdrawal would be (an earlier transfer unresolved or still being sent (`Retry-After`), margin short, nonce used); `FILL_IN_PROGRESS` with `reason` `withdrawal_unsigned`: another transfer signed at once from Hyperliquid awaits its signatures (`Retry-After`); `FILL_IN_PROGRESS` from Lighter while a payment or another bridge from the account may still spend LaMarge's key's nonce (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3813,7 +3845,7 @@
         ],
         "operationId": "cancelTransfer",
         "summary": "Dismiss a transfer without a take",
-        "description": "Blocks the intent's take and prepared withdrawal; repeats answer 204. Refused with a take, a `queued`, `submitting` or `unknown` withdrawal, or a `prepared` or `pending` conversion; relayed funds stay put. A route's first transfer (with `then`) whose take is final can be dismissed: its continuations that neither took nor hold a withdrawal in flight are cancelled with it, and what it delivered stays on the intermediate venue.",
+        "description": "Blocks the intent's take and prepared withdrawal; repeats answer 204. Refused with a take, a `queued`, `submitting` or `unknown` withdrawal, or a `prepared` or `pending` conversion; relayed funds stay put. A route's first transfer (with `then`) whose take is final can be dismissed: its continuations that neither took nor hold a withdrawal in flight, a reported GMX `transferOut` or GMX funds moved to the wallet are cancelled with it, and what it delivered stays on the intermediate venue. A transfer whose reported `transferOut` is not recorded yet is refused: report it, or its replacement; once that `transferOut` was `unknown` for a day, still unknown to the node, and a read of every block since the transfer was created, on to the head, finds no replacement, it is dismissed with `cancel_reason` `transfer_out_unknown`: if that `transferOut` never mined, its funds are in the GMX Account. A continuation with a recorded GMX `transferOut`, or paying from one (a replacement or successor of it), waits for its take: refused while a take of its route runs, and for a day after the `transferOut` was recorded unless its `to` venue is disabled. Dismissed then, it and every continuation paying from that `transferOut` end, those whose take paid none of it cancelled, its funds staying in the payer's wallet, as GMX margin: `left_in_wallet` on the transfer that sent it shows how much. LaMarge ends them itself once the day passed with no take running.",
         "security": [
           {
             "session": []
@@ -3838,7 +3870,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "`STATE_CONFLICT`; with `reason` `grouped_route`: an open grouped route holds it until it ends.",
+            "description": "`STATE_CONFLICT`; with `reason` `grouped_route`: an open grouped route holds it until it ends. A transfer whose reported `transferOut` is not recorded; a continuation holding GMX funds moved to the wallet while a take of its route runs, before its day ends, or once its takes spent them all.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4215,6 +4247,90 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/transfers/{id}/transfer_out": {
+      "post": {
+        "tags": [
+          "Transfers"
+        ],
+        "operationId": "reportTransferOut",
+        "summary": "Record this transfer's GMX transferOut",
+        "description": "For a route's continuation with `withdraw` `whole`: the payer's own `transferOut` of `amount_in` from its GMX Account to its address, recorded once its receipt is final; its funding plan then withdraws nothing ([routes through another venue](/how-it-works#routes-through-another-venue)). The transaction must be the payer's, to GMX's MultichainTransferRouter, with the plan's calldata, succeeded, and mined after the transfer was created; one per transfer, never another transfer's or a direct operation's. Repeats with the same hash answer the transfer. Until recorded, the last hash reported shows as the transfer's `transfer_out`. One the node still does not know ten minutes after it was first reported is looked for as replaced, at most once a minute, through the blocks since the transfer was created, each look reading on from the last: the payer's own `transferOut` of `amount_in`, whose USDC reached its address and that no other transfer or direct operation recorded or reported, is checked and recorded in its place, the reported hash still answering the transfer. The hash is `unknown` only once every block since the creation was read with none found. A continuation paying from an earlier `transferOut` records none.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "tx_hash"
+                ],
+                "properties": {
+                  "tx_hash": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{64}$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The transfer, `transfer_out_hash` set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferIntent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`VALIDATION_ERROR`: a malformed hash, a transfer without `withdraw` `whole` or paying from an earlier `transferOut`, or a transaction other than its payer's `transferOut` of `amount_in` since it was created; with `reason` `reverted`, one that reverted and moved nothing: send another.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "`STATE_CONFLICT`: the transfer is cancelled, records another hash, or the transaction belongs to another operation; with `reason` `funds_arriving` and `Retry-After`, the transaction is not known or final yet, or its replacement is still being looked for: report it again; with `reason` `unknown_transaction`, the node has not known it for ten minutes and no replacement appears in the blocks since the transfer was created: it was dropped or replaced. Report the replacement's hash; if the wallet shows it dropped or cancelled, the GMX Account still holds the funds: send the `transferOut` again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "502": {
+            "$ref": "#/components/responses/VenueUnavailable"
           }
         }
       }
@@ -5350,7 +5466,7 @@
             }
           },
           "409": {
-            "description": "`STATE_CONFLICT`, also once `move_id`'s move is closed; with `reason` `funds_arriving`: an earlier withdrawal of a route is still arriving, nothing more is withdrawn. `FILL_IN_PROGRESS` with `reason` `withdrawal_unsigned`: a transfer signed at once from this venue awaits its signatures (`Retry-After`).",
+            "description": "`STATE_CONFLICT`, also once `move_id`'s move is closed; with `reason` `withdrawal_recorded`: the move already has an Aster withdrawal that was not refused, one per move (read it from the move and continue from it); with `reason` `gas_short`: a move's Aster withdrawal to BSC while the payer holds less BNB there than its bridge's approval and deposit need, nothing recorded; with `reason` `funds_arriving`: an earlier withdrawal of a route is still arriving, nothing more is withdrawn. `FILL_IN_PROGRESS` with `reason` `withdrawal_unsigned`: a transfer signed at once from this venue awaits its signatures (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6911,25 +7027,90 @@
         },
         "additionalProperties": false
       },
+      "MoveMode": {
+        "type": "string",
+        "enum": [
+          "fast",
+          "cheapest"
+        ],
+        "description": "`fast` leaves out routes expected to take over five minutes, then takes the plan expected to deliver the most; `cheapest` takes the plan expected to deliver the most. Clients send `fast` by default; without a mode the plan is the one before modes: LaMarge first, Relay for the rest, nothing ranked."
+      },
+      "MovePlanSummary": {
+        "description": "What a mode's plan delivers, in the destination token, and when; null when it delivers nothing.",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "amount_out",
+              "eta_seconds",
+              "lamarge",
+              "provider"
+            ],
+            "properties": {
+              "amount_out": {
+                "$ref": "#/components/schemas/Amount"
+              },
+              "eta_seconds": {
+                "type": "integer"
+              },
+              "lamarge": {
+                "type": "boolean",
+                "description": "Whether LaMarge's makers take part."
+              },
+              "provider": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/BridgeProvider"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The bridge it takes."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "MoveQuote": {
         "type": "object",
         "required": [
+          "mode",
           "lamarge",
           "lamarge_unavailable",
           "bridge",
           "bridge_unavailable",
           "unallocated",
-          "unallocated_reason"
+          "unallocated_reason",
+          "amount_out",
+          "eta_seconds",
+          "modes"
         ],
         "properties": {
+          "mode": {
+            "description": "The request's mode; null without one.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MoveMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lamarge": {
-            "description": "LaMarge's part, null when none.",
+            "description": "LaMarge's part, null when none; also null, without `lamarge_unavailable`, when one bridge of the whole amount is expected to deliver more under the mode.",
             "oneOf": [
               {
                 "type": "object",
                 "required": [
                   "route",
-                  "budget"
+                  "budget",
+                  "eta_seconds"
                 ],
                 "properties": {
                   "route": {
@@ -6938,6 +7119,10 @@
                   "budget": {
                     "$ref": "#/components/schemas/Amount",
                     "description": "What the part takes from the origin, in the origin token (a Polygon native-USDC origin's conversion input)."
+                  },
+                  "eta_seconds": {
+                    "type": "integer",
+                    "description": "An estimate: a minute per take."
                   }
                 },
                 "additionalProperties": false
@@ -6987,9 +7172,11 @@
               "provider_unavailable",
               "slippage",
               "disabled",
+              "slow",
+              "gas_short",
               null
             ],
-            "description": "Why no bridge carries the rest; `slippage` when its guaranteed output is below the part's floor; `disabled` when the deployment has no bridge provider."
+            "description": "Why no bridge carries the rest; `slippage` when its guaranteed output is below the part's floor; `disabled` when the deployment has no bridge provider; `slow` when only routes the `fast` mode leaves out carry it; `gas_short` when, from Aster, the payer holds too little BNB on BSC for the bridge's approval and deposit."
           },
           "unallocated": {
             "$ref": "#/components/schemas/Amount",
@@ -6999,6 +7186,38 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "amount_out": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "What the plan is expected to deliver, in the destination token."
+          },
+          "eta_seconds": {
+            "type": "integer",
+            "description": "When the plan is expected to deliver: its slowest part."
+          },
+          "modes": {
+            "description": "Each mode's plan; null without a mode.",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "fast",
+                  "cheapest"
+                ],
+                "properties": {
+                  "fast": {
+                    "$ref": "#/components/schemas/MovePlanSummary"
+                  },
+                  "cheapest": {
+                    "$ref": "#/components/schemas/MovePlanSummary"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
@@ -7013,14 +7232,12 @@
           "minimum_out",
           "account_credit",
           "wallet_surplus",
+          "fees",
           "eta_seconds"
         ],
         "properties": {
           "provider": {
-            "type": "string",
-            "enum": [
-              "relay"
-            ]
+            "$ref": "#/components/schemas/BridgeProvider"
           },
           "amount_in": {
             "$ref": "#/components/schemas/Amount"
@@ -7055,11 +7272,51 @@
             ],
             "description": "What reaches the recipient's wallet beside a Polymarket, GMX or Aster account, expected; zero, the account taking the whole output. Null otherwise."
           },
+          "fees": {
+            "type": "object",
+            "required": [
+              "provider",
+              "gas",
+              "origin"
+            ],
+            "description": "What each party keeps, in the destination token.",
+            "properties": {
+              "provider": {
+                "$ref": "#/components/schemas/Amount"
+              },
+              "gas": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Amount"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The payer's own transactions on the origin chain: 0 for a HyperCore send; from Aster, the approval and deposit on BSC, at Relay's dollar price of the deposit or else LaMarge's own estimate, which `minimum_out` covers beyond the floor; null when not priced (never from Aster, which is then not planned)."
+              },
+              "origin": {
+                "$ref": "#/components/schemas/Amount",
+                "description": "What the origin keeps before the bridge, which `amount_in` includes and the bridge does not carry (Aster's withdrawal fee to BSC)."
+              }
+            },
+            "additionalProperties": false
+          },
           "eta_seconds": {
-            "type": "integer"
+            "type": "integer",
+            "description": "The provider's estimate."
           }
         },
         "additionalProperties": false
+      },
+      "BridgeProvider": {
+        "type": "string",
+        "enum": [
+          "relay",
+          "cctp_fast",
+          "cctp_standard"
+        ],
+        "description": "`relay`: Relay (relay.link). `cctp_fast`, `cctp_standard`: Circle's CCTP V2, attested at confirmation or at hard finality, minted by Circle's forwarding service."
       },
       "MovePart": {
         "type": "object",
@@ -7073,6 +7330,53 @@
           },
           "final": {
             "type": "boolean"
+          },
+          "arrival": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WithdrawalArrival"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A withdrawal's only, and only a move's Aster withdrawal to BSC not refused; null otherwise."
+          }
+        },
+        "additionalProperties": false
+      },
+      "WithdrawalArrival": {
+        "type": "object",
+        "description": "A move's Aster withdrawal followed to its own arrival in the payer's BSC wallet: the first USDT transfer from Aster's vault to the payer of exactly `amount`, mined after it was recorded, that no other withdrawal holds. Bridge only once it `arrived`; one `unseen` an hour after its relay will not be waited for: end the move. Its funds may still land in the payer's BSC wallet: LaMarge keeps reading for a day after the relay and marks it `arrived` with its `tx_hash`, and a move from that wallet carries them.",
+        "required": [
+          "state",
+          "amount",
+          "fee",
+          "tx_hash"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "arrived",
+              "unseen"
+            ]
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "What it delivers on BSC: the amount withdrawn less `fee`."
+          },
+          "fee": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "Aster's fee, on top of `amount`."
+          },
+          "tx_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The transfer that arrived."
           }
         },
         "additionalProperties": false
@@ -7235,6 +7539,14 @@
                 "type": "null"
               }
             ]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/BridgeProvider",
+            "description": "The plan's provider; `relay` when omitted."
+          },
+          "origin_fee": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "With `from_wallet` from a venue origin: what the venue's withdrawal to that wallet cost on top of `amount_in`, in the origin token (Aster's fee to BSC); from Lighter, the transfer fee the client counted, which must be Lighter's now (`SLIPPAGE` otherwise), required from Lighter. The bridge's floor covers both, and both count against the move's `amount_in`. 0 when omitted."
           }
         },
         "additionalProperties": false
@@ -7280,10 +7592,7 @@
             "type": "string"
           },
           "provider": {
-            "type": "string",
-            "enum": [
-              "relay"
-            ]
+            "$ref": "#/components/schemas/BridgeProvider"
           },
           "request_id": {
             "$ref": "#/components/schemas/Bytes32",
@@ -7336,7 +7645,7 @@
               "data": {
                 "type": "object",
                 "additionalProperties": true,
-                "description": "Relay's `protocol.v2.orderData`, verbatim."
+                "description": "Relay's `protocol.v2.orderData`, verbatim; for CCTP, the burn's terms and the `transactions` to send, `id` the burn call's keccak256."
               },
               "deadline": {
                 "type": "integer"
@@ -7368,6 +7677,59 @@
               }
             ],
             "description": "The least a Polymarket, GMX or Aster account is credited; it is credited the whole output. Null otherwise."
+          },
+          "origin_fee": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "What the origin charged on top of `amount_in`, in the origin token (the venue's withdrawal to the wallet the bridge leaves, or Lighter's transfer fee); its floor covers both."
+          },
+          "lighter": {
+            "description": "A bridge from Lighter, null otherwise. The payer signs `message` with `personal_sign`; LaMarge's key sends it.",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "account_index",
+                  "api_key_index",
+                  "nonce",
+                  "message",
+                  "tx_hash"
+                ],
+                "properties": {
+                  "account_index": {
+                    "type": "string",
+                    "description": "The payer's Lighter account",
+                    "which the transfer debits.": null
+                  },
+                  "api_key_index": {
+                    "type": "integer",
+                    "description": "LaMarge's key on that account",
+                    "which signs the transfer.": null
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "That key's nonce the transfer spends."
+                  },
+                  "message": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The transfer to Relay's account, `amount_in` and Lighter's fee (`origin_fee`), its memo the order's id, as Lighter's L1 message reads it."
+                  },
+                  "tx_hash": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The transfer's Lighter hash once LaMarge's key signed it."
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "amount_out": {
             "oneOf": [
@@ -7456,6 +7818,22 @@
               "string",
               "null"
             ]
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "unsent",
+                  "reverted",
+                  "refused"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a `failed` bridge debited nothing: `unsent` (reported unsent, the wallet refused before broadcasting), `reverted` (every reported deposit's finalized receipt reverted), `refused` (a HyperCore send never made); null in any other state. Clients free a CCTP burn's part only for `unsent` or `reverted`."
           },
           "expires_at": {
             "type": "string",
@@ -10069,7 +10447,7 @@
           },
           "previous_transfer_id": {
             "$ref": "#/components/schemas/Uuid",
-            "description": "The transfer with `then` this one continues, from its `to` and `recipient` to its `then`, once no part of its take can deliver more: at most its `continuable`. It replaces an earlier continuation that neither took nor sent a withdrawal still in flight."
+            "description": "The transfer with `then` this one continues, from its `to` and `recipient` to its `then`, once no part of its take can deliver more: at most its `continuable`. It replaces an earlier continuation that neither took, sent a withdrawal still in flight, nor recorded its GMX `transferOut`."
           },
           "max_fee_bps": {
             "$ref": "#/components/schemas/FeeBps",
@@ -10081,6 +10459,13 @@
               "xyz"
             ],
             "description": "From Hyperliquid, a standard account: its withdrawal leaves its trade.xyz balance instead of its perps. Never with `previous_transfer_id`, which pays what was delivered."
+          },
+          "withdraw": {
+            "type": "string",
+            "enum": [
+              "whole"
+            ],
+            "description": "A route's continuation from GMX margin only (with `previous_transfer_id`): its take pays from the GMX Account the first take delivered into, never from the payer's wallet, the account's free margin. Its funding plan withdraws all of `amount_in` by the payer's `transferOut`, whatever the wallet holds, then nothing once that transaction is [recorded](/api-reference/transfers/report-transfer-out). Not for a continuation of a route kept in escrow, which pays from the available balance. Without it, as for a direct transfer from GMX, the plan withdraws only what the wallet and available balance lack."
           }
         },
         "additionalProperties": false
@@ -10281,6 +10666,99 @@
               "xyz"
             ],
             "description": "As sent; absent when the withdrawal leaves the perps."
+          },
+          "withdraw": {
+            "type": "string",
+            "enum": [
+              "whole"
+            ],
+            "description": "As sent; absent when the plan withdraws only what the wallet and available balance lack."
+          },
+          "transfer_out_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^0x[0-9a-f]{64}$",
+            "description": "With `withdraw` `whole`, the payer's `transferOut` recorded for it; null until then."
+          },
+          "transfer_out": {
+            "description": "The last `transferOut` hash reported and not recorded yet: `unconfirmed` while its receipt is not final, or its replacement is still being looked for through the blocks since the transfer was created; `unknown` once they were all read with none found, dropped or replaced (report the replacement, or send another once the wallet shows it dropped); `replaced` once its replacement, `replaced_by`, is recorded. Null otherwise.",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "hash",
+                  "state",
+                  "reported_at",
+                  "replaced_by",
+                  "unknown_since"
+                ],
+                "properties": {
+                  "hash": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-f]{64}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "unconfirmed",
+                      "unknown",
+                      "replaced"
+                    ]
+                  },
+                  "reported_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "When this hash was first reported."
+                  },
+                  "replaced_by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^0x[0-9a-f]{64}$"
+                  },
+                  "unknown_since": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "description": "When it was first answered `unknown`; a day later the transfer may be dismissed. Null in any other state."
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancel_reason": {
+            "description": "Why it was dismissed, when not by its owner's plain dismissal: `transfer_out_unknown`, its reported GMX `transferOut` never found, nor a replacement, for a day. If it never mined, its funds are in the GMX Account. Null otherwise.",
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "transfer_out_unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "left_in_wallet": {
+            "description": "On a continuation whose `transferOut` is recorded, once it and those paying from it ended without their takes spending all of it: what it brought to the payer's Arbitrum wallet less what their takes paid, locked or had refunded to the available balance, which at least stays in the wallet, as GMX margin. Null otherwise.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "payer": {
             "$ref": "#/components/schemas/Address"
@@ -12193,7 +12671,7 @@
                     "transfer_out",
                     "pay_take"
                   ],
-                  "description": "`transfer_out`: GMX only, a transaction the signer sends itself, not a signature: `transferOut((token, withdrawal_amount, 0, 0x0, 0x, (0x0, 0, [], 0)))` on GMX's MultichainTransferRouter `0xC993eF170859DAE0241a3c12B8186e456Fa1c1B0`, Arbitrum USDC from its GMX Account to its own address, with no bridge fee; then read the plan again."
+                  "description": "`transfer_out`: GMX only, a transaction the signer sends itself, not a signature: `transferOut((token, withdrawal_amount, 0, 0x0, 0x, (0x0, 0, [], 0)))` on GMX's MultichainTransferRouter `0xC993eF170859DAE0241a3c12B8186e456Fa1c1B0`, Arbitrum USDC from its GMX Account to its own address, with no bridge fee; with `withdraw` `whole`, report its hash once mined; then read the plan again."
                 },
                 "signer": {
                   "$ref": "#/components/schemas/Address"

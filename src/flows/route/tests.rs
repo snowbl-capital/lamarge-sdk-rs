@@ -79,6 +79,8 @@ fn intent(patch: &Value) -> Value {
         "cancelled_at",
         "take_id",
         "max_fee_bps",
+        "withdraw",
+        "transfer_out",
     ] {
         intent[field] = Value::Null;
     }
@@ -742,4 +744,81 @@ async fn a_route_through_gmx_continues_with_its_sender() {
     assert_eq!(second_transfer, transfer_id(CONTINUATION));
     let [continuation] = mocked.continuation_bodies().await.try_into().unwrap();
     assert_eq!(continuation["from"], "gmx");
+}
+
+/// A continuation of the route through GMX whose `transferOut` is recorded, and its replacement
+/// dismissed before LaMarge kept such replacements.
+const SOURCE: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a14";
+const DISMISSED: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a15";
+
+/// The route through GMX delivered, nothing left on GMX to continue, `SOURCE`'s take expired
+/// unsigned after its `transferOut` was recorded (its end leaving `left` in the wallet), and
+/// `DISMISSED`, replacing it, dismissed.
+async fn dismissed_through_gmx(left: Option<&str>) -> Mocked {
+    Mocked::with(|state| {
+        state.first["to"] = json!("gmx");
+        state.first["to_chain_id"] = json!(42161);
+        let fill = settled(FILL, FILL, ("lighter", "gmx"), "2000000", "venue");
+        state.fills[0].1 = vec![owned_by(&fill, state.owner)];
+        state.first["continuable"] = json!("0");
+        state.balances[1]["venue"] = json!("gmx");
+        state.second["from"] = json!("gmx");
+        state.second["from_chain_id"] = json!(42161);
+        state.via_chain_id = 42161;
+        let terms = json!({
+            "from": "gmx", "to": "polymarket", "from_chain_id": 42161, "to_chain_id": 137,
+            "amount_in": "2000000", "min_out": "1900000", "payer": state.owner,
+            "recipient": state.owner, "previous_transfer_id": FIRST, "withdraw": "whole",
+        });
+        let mut source = intent(&terms);
+        merge_into(
+            &mut source,
+            &json!({
+                "id": SOURCE, "client_transfer_id": format!("{ROUTE}.2"),
+                "client_take_id": format!("transfer:{SOURCE}"),
+                "transfer_out_hash": format!("0x{}", "44".repeat(32)), "left_in_wallet": left,
+                "cancelled_at": left.map(|_| time(-5)),
+            }),
+        );
+        let mut dismissed = intent(&terms);
+        merge_into(
+            &mut dismissed,
+            &json!({
+                "id": DISMISSED, "client_transfer_id": format!("retry:{SOURCE}"),
+                "client_take_id": format!("transfer:{DISMISSED}"), "cancelled_at": time(-5),
+            }),
+        );
+        state.continuations.extend([source, dismissed]);
+    })
+    .await
+}
+
+fn merge_into(target: &mut Value, patch: &Value) {
+    for (field, value) in patch.as_object().unwrap() {
+        target[field] = value.clone();
+    }
+}
+
+/// `route.test.ts` "through GMX, a continuation dismissed while it paid from a recorded
+/// transferOut is succeeded on its terms, from the wallet, never from the GMX Account".
+#[tokio::test]
+async fn a_dismissed_continuation_paying_from_a_transfer_out_is_succeeded_on_its_terms() {
+    let mocked = dismissed_through_gmx(None).await;
+    let request = through_gmx(mocked.harness.address());
+    let outcome = mocked.session.route_with(&request, None, Some(&Unused)).await.unwrap();
+    let RouteOutcome::Settled { second_transfer, .. } = outcome else { panic!("settled") };
+    assert_eq!(second_transfer, transfer_id(SUCCESSOR));
+    let [successor] = mocked.continuation_bodies().await.try_into().unwrap();
+    assert_eq!(successor["client_transfer_id"], format!("renew:{DISMISSED}"));
+    assert_eq!(
+        (&successor["amount_in"], &successor["withdraw"]),
+        (&json!("2000000"), &json!("whole"))
+    );
+    // Those funds left in the wallet, nothing follows them: the GMX Account holds nothing more.
+    let mocked = dismissed_through_gmx(Some("2000000")).await;
+    let request = through_gmx(mocked.harness.address());
+    let outcome = mocked.session.route_with(&request, None, Some(&Unused)).await.unwrap();
+    let RouteOutcome::Settled { second_transfer, .. } = outcome else { panic!("settled") };
+    assert_eq!(second_transfer, None);
+    assert!(mocked.continuation_bodies().await.is_empty());
 }

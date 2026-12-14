@@ -399,8 +399,10 @@ pub(crate) const BRIDGE_WALLET: &str = "bridge wallet";
 pub(crate) const BRIDGE_ORIGIN: &str = "bridge origin";
 /// The bridge's destination is not a venue a bridge credits.
 pub(crate) const BRIDGE_VENUE: &str = "bridge venue";
+/// The bridge's provider is not one this crate checks, or not the one asked for.
+pub(crate) const BRIDGE_PROVIDER: &str = "bridge provider";
 /// The bridge's funds are read for another owner, token or spender than the payer, the origin
-/// token and Relay's pinned depository.
+/// token and the provider's pinned contract (Relay's depository, CCTP's `TokenMessengerV2`).
 pub(crate) const BRIDGE_FUNDING: &str = "bridge funding";
 /// The bridge's order is unreadable, or does not hash to its id.
 pub(crate) const BRIDGE_ORDER: &str = "order.data";
@@ -427,6 +429,7 @@ pub(crate) const ORDER_OUTPUT_CHAIN: &str = "order.output.chainId";
 pub(crate) const ORDER_OUTPUT_EXTRA: &str = "order.output.extraData";
 /// The order's deadline is past.
 pub(crate) const ORDER_DEADLINE: &str = "order.output.deadline";
+pub(crate) const BRIDGE_DEADLINE: &str = "order.deadline";
 /// The output has more or fewer payments than one.
 pub(crate) const ORDER_PAYMENTS: &str = "order.output.payments";
 /// The payment is in another currency than the destination's.
@@ -441,6 +444,33 @@ pub(crate) const ACCOUNT_CREDIT: &str = "account credit";
 /// The router's calls are not exactly the whole-output credit and sweep the terms rebuild, or a plain
 /// payout has calls.
 pub(crate) const ORDER_CALLS: &str = "order.output.calls";
+/// A burn's domains are not the origin's and the destination's, or are one and the same.
+pub(crate) const BURN_DOMAIN: &str = "order.data.destination_domain";
+/// A burn names another messenger than CCTP's pinned `TokenMessengerV2`, or burns another token
+/// than the origin's USDC.
+pub(crate) const BURN_MESSENGER: &str = "order.data.messenger";
+/// A burn's `minFinalityThreshold` is not its provider's.
+pub(crate) const BURN_THRESHOLD: &str = "order.data.min_finality_threshold";
+/// A burn's amount is not the bridge's `amount_in`.
+pub(crate) const BURN_AMOUNT: &str = "order.data.amount";
+/// A burn's `maxFee` takes the whole amount, or leaves less than the part's floor.
+pub(crate) const BURN_MAX_FEE: &str = "order.data.max_fee";
+/// A burn credits someone else than the move's recipient, or mints to zero, the token or one of
+/// Circle's contracts.
+pub(crate) const BURN_RECIPIENT: &str = "order.data.recipient";
+/// A `HyperCore` burn's dex is neither perps nor spot, or a wallet burn names one.
+pub(crate) const BURN_DEX: &str = "order.data.hypercore_dex";
+/// A burn's transactions are not two, an `approve` then the burn.
+pub(crate) const BURN_TRANSACTIONS: &str = "order.data.transactions";
+/// A burn's `approve` is not of the bridge's amount to the messenger, from the origin's USDC.
+pub(crate) const BURN_APPROVE: &str = "order.data.transactions.approve";
+/// A burn's call is not the one the terms and pins rebuild.
+pub(crate) const BURN: &str = "order.data.transactions.burn";
+/// A burn's hook is not Circle's forwarding request for its destination.
+pub(crate) const BURN_HOOK: &str = "order.data.hook_data";
+/// A burn mints to another recipient, or lets another caller mint, than its destination needs:
+/// the forwarder for both into `HyperCore`, the recipient and anyone elsewhere.
+pub(crate) const BURN_MINT: &str = "order.data.mint_recipient";
 
 // Escrow withdrawals and payment refunds.
 

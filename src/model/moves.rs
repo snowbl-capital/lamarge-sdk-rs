@@ -92,6 +92,11 @@ open_enum! {
         ProviderUnavailable = "provider_unavailable",
         /// The deployment has no bridge provider.
         Disabled = "disabled",
+        /// From Aster, the payer holds too little BNB on BSC for the bridge's approval and
+        /// deposit.
+        GasShort = "gas_short",
+        /// Only routes the fast mode leaves out carry it.
+        Slow = "slow",
     }
 }
 
@@ -100,6 +105,45 @@ open_enum! {
     pub enum BridgeProvider {
         /// Relay (relay.link).
         Relay = "relay",
+        /// Circle's CCTP V2, attested at confirmation, minted by Circle's forwarding service.
+        CctpFast = "cctp_fast",
+        /// Circle's CCTP V2, attested at hard finality, minted by Circle's forwarding service.
+        CctpStandard = "cctp_standard",
+    }
+}
+
+open_enum! {
+    /// Why a failed bridge debited nothing.
+    pub enum BridgeFailure {
+        /// Reported unsent: the wallet refused before broadcasting.
+        Unsent = "unsent",
+        /// Every reported deposit's finalized receipt reverted.
+        Reverted = "reverted",
+        /// A `HyperCore` send never made.
+        Refused = "refused",
+    }
+}
+
+impl BridgeProvider {
+    /// The providers this crate checks and carries out a bridge of: a move's quote names them,
+    /// and the server plans no other.
+    pub(crate) const CARRIED: [Self; 3] = [Self::Relay, Self::CctpFast, Self::CctpStandard];
+
+    /// The venue origins this crate carries a Relay bridge from through the venue's own step,
+    /// named in a move's quote beside the providers: an Aster withdrawal to the session's BSC
+    /// wallet, then that wallet's deposit; a Lighter transfer to Relay's account, which the
+    /// session signs once and LaMarge's key sends.
+    pub(crate) const ORIGINS: [&str; 2] = ["relay_from_aster", "relay_from_lighter"];
+}
+
+open_enum! {
+    /// How a move's plan ranks LaMarge's makers and bridges.
+    pub enum MoveMode {
+        /// Leaves out routes expected to take over five minutes, then takes what delivers the
+        /// most. The server's default.
+        Fast = "fast",
+        /// Takes what delivers the most, slow routes included.
+        Cheapest = "cheapest",
     }
 }
 
@@ -142,7 +186,12 @@ open_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MoveQuote {
-    /// LaMarge's part.
+    /// The mode the plan was ranked under; `None` for a request naming none, which gets the plan
+    /// from before modes (LaMarge first, Relay for the rest).
+    #[serde(deserialize_with = "super::required")]
+    pub mode: Option<MoveMode>,
+    /// LaMarge's part; also `None`, without `lamarge_unavailable`, when one bridge of the whole
+    /// amount delivers more under the mode.
     #[serde(deserialize_with = "super::required")]
     pub lamarge: Option<LamargePart>,
     /// Why LaMarge takes no part.
@@ -159,6 +208,40 @@ pub struct MoveQuote {
     /// Why.
     #[serde(deserialize_with = "super::required")]
     pub unallocated_reason: Option<String>,
+    /// What the plan is expected to deliver, in the destination token's base units.
+    pub amount_out: Amount,
+    /// When the plan is expected to deliver: its slowest part.
+    pub eta_seconds: u64,
+    /// Each mode's plan, to show what one gains on the other; `None` without a mode.
+    #[serde(deserialize_with = "super::required")]
+    pub modes: Option<MovePlans>,
+}
+
+/// Each mode's plan of a [`MoveQuote`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MovePlans {
+    /// Under [`MoveMode::Fast`]; `None` when it delivers nothing.
+    #[serde(deserialize_with = "super::required")]
+    pub fast: Option<MovePlanSummary>,
+    /// Under [`MoveMode::Cheapest`]; `None` when it delivers nothing.
+    #[serde(deserialize_with = "super::required")]
+    pub cheapest: Option<MovePlanSummary>,
+}
+
+/// What a mode's plan delivers and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MovePlanSummary {
+    /// Expected, in the destination token's base units.
+    pub amount_out: Amount,
+    /// Expected seconds to delivery.
+    pub eta_seconds: u64,
+    /// Whether LaMarge's makers take part.
+    pub lamarge: bool,
+    /// The bridge it takes.
+    #[serde(deserialize_with = "super::required")]
+    pub provider: Option<BridgeProvider>,
 }
 
 /// LaMarge's part of a [`MoveQuote`].
@@ -170,6 +253,8 @@ pub struct LamargePart {
     /// What it takes from the origin, in the origin token's base units (a Polygon native-USDC
     /// origin's conversion input).
     pub budget: Amount,
+    /// Expected seconds to delivery: an estimate of a minute per take.
+    pub eta_seconds: u64,
 }
 
 /// A bridge's part of a [`MoveQuote`].
@@ -190,8 +275,23 @@ pub struct BridgeQuote {
     /// What reaches the recipient's wallet beside the account, expected: zero.
     #[serde(deserialize_with = "super::required")]
     pub wallet_surplus: Option<Amount>,
-    /// Expected seconds to delivery.
+    /// What each party keeps, in the destination token's base units.
+    pub fees: BridgeFees,
+    /// Expected seconds to delivery, the provider's estimate.
     pub eta_seconds: u64,
+}
+
+/// What each party keeps of a bridge, in the destination token's base units.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BridgeFees {
+    /// The provider.
+    pub provider: Amount,
+    /// The payer's own transactions on the origin chain; `None` when not priced.
+    #[serde(deserialize_with = "super::required")]
+    pub gas: Option<Amount>,
+    /// The origin, before the bridge.
+    pub origin: Amount,
 }
 
 /// A part attached to a move.
@@ -203,6 +303,38 @@ pub struct MovePart {
     /// Whether it moves nothing more.
     #[serde(rename = "final")]
     pub is_final: bool,
+    /// A move's Aster withdrawal to BSC, not refused: its own arrival in the payer's wallet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<WithdrawalArrival>,
+}
+
+open_enum! {
+    /// Where a move's Aster withdrawal stands on BSC.
+    pub enum ArrivalState {
+        /// Not seen arriving yet.
+        Waiting = "waiting",
+        /// Aster's payout of exactly `amount` reached the payer.
+        Arrived = "arrived",
+        /// Never seen an hour after its relay: its move ends rather than wait.
+        Unseen = "unseen",
+    }
+}
+
+/// A move's Aster withdrawal followed to its own arrival in the payer's BSC wallet: the first USDT
+/// transfer to the payer of exactly `amount`, mined after it was recorded, that no other
+/// withdrawal holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WithdrawalArrival {
+    /// Where it stands.
+    pub state: ArrivalState,
+    /// What it delivers on BSC: the amount withdrawn less `fee`.
+    pub amount: Amount,
+    /// Aster's fee, on top of `amount`.
+    pub fee: Amount,
+    /// The transfer that arrived.
+    #[serde(deserialize_with = "super::required")]
+    pub tx_hash: Option<String>,
 }
 
 /// A move: its terms and every part attached to it.
@@ -293,6 +425,14 @@ pub struct Bridge {
     /// The least a Polymarket, GMX or Aster account is credited; it is credited the whole output.
     #[serde(deserialize_with = "super::required")]
     pub account_credit: Option<Amount>,
+    /// What the venue's withdrawal to the wallet the bridge leaves cost on top of `amount_in`, in
+    /// the origin token's base units (Aster's fee); its floor covers both. Absent from a server
+    /// before it, which still reads.
+    #[serde(default)]
+    pub origin_fee: Option<Amount>,
+    /// A bridge from Lighter: the transfer its payer signs. Absent from a server before it.
+    #[serde(default)]
+    pub lighter: Option<BridgeLighter>,
     /// Delivered, once completed, in the destination token's base units.
     #[serde(deserialize_with = "super::required")]
     pub amount_out: Option<Amount>,
@@ -314,12 +454,35 @@ pub struct Bridge {
     /// Why it failed.
     #[serde(deserialize_with = "super::required")]
     pub error: Option<String>,
+    /// Why a failed bridge debited nothing; `None` in any other state. Absent from a server
+    /// before it, which still reads: a failed burn is then never freed.
+    #[serde(default)]
+    pub failure: Option<BridgeFailure>,
     /// When an unsigned bridge expires.
     pub expires_at: DateTime<Utc>,
     /// When it was created.
     pub created_at: DateTime<Utc>,
     /// When it last changed.
     pub updated_at: DateTime<Utc>,
+}
+
+/// The Lighter transfer of a bridge from Lighter: its payer signs `message`, LaMarge's key sends
+/// it to Relay's account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BridgeLighter {
+    /// The payer's account, which the transfer debits.
+    pub account_index: String,
+    /// LaMarge's key on that account, which signs the transfer.
+    pub api_key_index: u8,
+    /// That key's nonce the transfer spends.
+    pub nonce: String,
+    /// Lighter's L1 message of the transfer, which the payer signs with `personal_sign`.
+    #[serde(deserialize_with = "super::required")]
+    pub message: Option<String>,
+    /// The transfer's Lighter hash once LaMarge's key signed it.
+    #[serde(deserialize_with = "super::required")]
+    pub tx_hash: Option<String>,
 }
 
 /// A bridge's order at its provider.

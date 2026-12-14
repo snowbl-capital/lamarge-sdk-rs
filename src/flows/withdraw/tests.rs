@@ -509,6 +509,34 @@ async fn an_aster_withdrawal_goes_to_the_chain_asked_in_the_accounts_own_envelop
     assert_eq!(count(&harness, "POST", SUBMIT).await, 1);
 }
 
+/// A fee cap: an Aster withdrawal prepared with a higher fee signs nothing; one within it goes,
+/// and the cap goes with an Aster withdrawal to the signer only.
+#[tokio::test]
+async fn an_aster_withdrawal_above_its_fee_cap_signs_nothing() {
+    let journal = Journal::new(MemoryStore::new());
+    let answer = ok(withdrawal("aster", "withdrawal", "relayed"));
+    let (harness, session) = withdrawer(journal, &[VENUE_WALLET], None, vec![answer]).await;
+    let typed = aster_withdrawal(harness.address(), "Arbitrum");
+    harness.mount("POST", PREPARE, vec![ok(json!({"typed_data": typed}))]).await;
+    let asked = |id: &str, cap: u128| {
+        request(id, VenueId::Aster, 10 * USDT, WithdrawTo::Signer)
+            .chain(42161)
+            .max_fee(Amount::from(cap))
+    };
+    match session.withdraw(&asked("w-af", 50 * USDT / 100)).await.unwrap_err() {
+        Error::Verification(error) => {
+            assert_eq!((error.kind, error.detail), (VerificationKind::Differs, details::FEE));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(harness.flow_signatures(), 0);
+    let relayed = session.withdraw(&asked("w-ag", 51 * USDT / 100)).await.unwrap();
+    assert_eq!(relayed.state, WithdrawalState::Relayed);
+    let polymarket =
+        request("w-ah", VenueId::Polymarket, 1, WithdrawTo::Signer).max_fee(Amount::ZERO);
+    assert!(matches!(session.withdraw(&polymarket).await, Err(Error::InvalidRequest(_))));
+}
+
 #[tokio::test]
 async fn an_aster_withdrawal_prepared_to_another_chain_signs_nothing() {
     let journal = Journal::new(MemoryStore::new());

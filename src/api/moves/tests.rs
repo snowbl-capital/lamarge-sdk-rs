@@ -38,6 +38,8 @@ async fn every_call_sends_its_terms_with_the_session() {
             ("amount_in", "105000000"),
             ("min_out", "102900000"),
             ("recipient", "3"),
+            ("mode", "fast"),
+            ("providers", "relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter"),
         ])
         .bearer();
     served(&server, bare, moves.quote(&query)).await.unwrap();
@@ -52,9 +54,11 @@ async fn every_call_sends_its_terms_with_the_session() {
             ("recipient", "3"),
             ("payer", "0x000000000000000000000000000000000000dead"),
             ("max_fee_bps", "5"),
+            ("mode", "cheapest"),
+            ("providers", "relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter"),
         ])
         .bearer();
-    let query = query.payer(PAYER).max_fee_bps(Bps::new(5).unwrap());
+    let query = query.payer(PAYER).max_fee_bps(Bps::new(5).unwrap()).mode(MoveMode::Cheapest);
     served(&server, every, moves.quote(&query)).await.unwrap();
 
     let request = MoveRequest::new(

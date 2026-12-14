@@ -17,8 +17,8 @@ use super::{
     records,
     take::{self, TakeInput},
     transfer::{
-        Continues, FRESH_SECONDS, PendingReason, TransferOutcome, TransferRequest, prefunded,
-        unsigned_reservation,
+        Continues, FRESH_SECONDS, PendingReason, TransferOutcome, TransferRequest, funding_source,
+        prefunded, unsigned_reservation,
     },
 };
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     error::{ErrorCode, Reason},
     model::{
         Balance, Destination, Fill, FillState, Funding, GroupedRoute, GroupedRouteState,
-        MakerDestination, MakerLeg, TakePreparation, TransferIntent,
+        MakerDestination, MakerLeg, TakePreparation, TransferIntent, Withdraw,
     },
     protocol::checks::{
         details::{self, changed, differs},
@@ -328,6 +328,8 @@ struct SecondInput<'a> {
     previous_transfer_id: TransferId,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_fee_bps: Option<Bps>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    withdraw: Option<Withdraw>,
 }
 
 #[derive(Serialize)]
@@ -593,6 +595,41 @@ impl Run<'_> {
             paid.extend(more);
             return Ok(settled(first, paid, Some(second)));
         }
+        // One dismissed while it paid from what a recorded `transferOut` brought to the wallet:
+        // its successor pays from that too, on the same terms, never from the GMX Account, which
+        // no longer holds it.
+        if let Some(latest) = latest.as_ref().filter(|latest| {
+            latest.cancelled_at.is_some() && latest.withdraw == Some(Withdraw::Whole)
+        }) && funding_source(self.session, latest).await?.is_some()
+        {
+            let client_id = ClientId::new(format!("renew:{}", latest.id))
+                .map_err(|_| differs(details::CLIENT_REQUEST_ID))?;
+            let body = SecondInput {
+                client_transfer_id: &client_id,
+                from: &latest.from,
+                to: &latest.to,
+                amount_in: latest.amount_in,
+                min_out: latest.min_out,
+                max_parts: latest.max_parts,
+                payer: latest.payer,
+                recipient: latest.recipient,
+                destination: (latest.destination == Destination::Wallet)
+                    .then_some(Destination::Wallet),
+                previous_transfer_id: first.id,
+                max_fee_bps: latest.max_fee_bps,
+                withdraw: Some(Withdraw::Whole),
+            };
+            let call = Call::new(&ops::POST_TRANSFER).json(&body)?;
+            let second: TransferIntent = self.hub.transport().send(call, self.hub.auth()).await?;
+            if second.client_transfer_id != client_id {
+                return Err(differs(details::CLIENT_REQUEST_ID).into());
+            }
+            let journal = self.session.journal();
+            records::save(journal, &latest_key, &Latest { transfer: second.id }, true).await?;
+            let (second, more) = self.continuing(&first, &second, &arrived).await?;
+            paid.extend(more);
+            return Ok(settled(first, paid, Some(second)));
+        }
 
         // What earlier continuations took or hold is not left; unknown while the venue between's
         // fee is, read until known.
@@ -642,6 +679,9 @@ impl Run<'_> {
             destination: (destination == Destination::Wallet).then_some(destination),
             previous_transfer_id: first.id,
             max_fee_bps: request.then.max_fee_bps,
+            // From GMX, it pays from the GMX Account the first take delivered into, never from
+            // the wallet, the account's free margin.
+            withdraw: (request.via == VenueId::Gmx && !arrived.kept).then_some(Withdraw::Whole),
         };
         let call = Call::new(&ops::POST_TRANSFER).json(&body)?;
         let second: TransferIntent = self.hub.transport().send(call, self.hub.auth()).await?;
@@ -815,6 +855,7 @@ impl Run<'_> {
             .poll_interval(request.poll_interval)
             .arrival_timeout(request.arrival_timeout);
         transfer.previous = Some(first.id);
+        transfer.kept = arrived.kept;
         let outcome = match self.hub_sender {
             Some(sender) => Box::pin(self.hub.transfer_with(&transfer, sender)).await,
             None => Box::pin(self.hub.transfer(&transfer)).await,
@@ -1121,7 +1162,8 @@ fn held(row: &Balance, kept: bool, now: DateTime<Utc>) -> (Option<U256>, Option<
     let margin = row.withdrawable.filter(|_| fresh).and_then(|withdrawable| {
         withdrawable.get().checked_sub(row.withdrawal_fee.unwrap_or(Amount::ZERO).get())
     });
-    let escrow = if deployments::is_venue_settled(&row.venue) {
+    // From GMX the continuation pays from the GMX Account alone.
+    let escrow = if deployments::is_venue_settled(&row.venue) || row.venue == VenueId::Gmx {
         U256::ZERO
     } else {
         prefunded(row, now).unwrap_or(U256::ZERO)

@@ -1,6 +1,6 @@
 //! Transfer models: intents, routes and funding plans.
 
-use alloy_primitives::Address;
+use alloy_primitives::{Address, B256};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -99,6 +99,17 @@ open_enum! {
 }
 
 open_enum! {
+    /// What a transfer from venue margin withdraws, when not only what the wallet and available
+    /// balance lack.
+    pub enum Withdraw {
+        /// A route's continuation from GMX margin: all of the amount leaves the GMX Account
+        /// the first take delivered into, by the payer's own `transferOut`, whatever the wallet
+        /// (the account's free margin) holds.
+        Whole = "whole",
+    }
+}
+
+open_enum! {
     /// A grouped route's lifecycle.
     pub enum GroupedRouteState {
         /// Its takes hold no maker inventory; commit before `commit_by`.
@@ -163,6 +174,22 @@ pub struct TransferIntent {
     /// The Hyperliquid balance its withdrawal leaves, when not the perps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_dex: Option<Dex>,
+    /// [`Withdraw::Whole`]: paid from the GMX Account alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdraw: Option<Withdraw>,
+    /// With [`Withdraw::Whole`], the payer's `transferOut` recorded for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_out_hash: Option<B256>,
+    /// The last `transferOut` reported for it and not recorded yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_out: Option<TransferOutReport>,
+    /// Why it was dismissed, when not by its owner's plain dismissal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<CancelReason>,
+    /// Once it, whose `transferOut` is recorded, and those paying from it ended without a take
+    /// paying all of it: what stays in the payer's Arbitrum wallet, as GMX margin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_in_wallet: Option<Amount>,
     /// The linked account on `from`, or with wallet funding the paying wallet.
     pub payer: Address,
     /// The receiving account, or with a wallet destination any address.
@@ -206,6 +233,47 @@ pub struct TransferIntent {
     /// The grouped route it belongs to.
     #[serde(deserialize_with = "super::required")]
     pub grouped: Option<GroupedRoute>,
+}
+
+open_enum! {
+    /// What the chain shows of a reported `transferOut` not recorded yet.
+    pub enum TransferOutState {
+        /// Its receipt is not final yet, or the node has not known it for ten minutes yet.
+        Unconfirmed = "unconfirmed",
+        /// Unknown to the node ten minutes after it was first reported, and no replacement was
+        /// found: dropped or replaced. Report the replacement, or send another if nothing was
+        /// sent.
+        Unseen = "unknown",
+        /// Its replacement, `replaced_by`, is recorded in its place.
+        Replaced = "replaced",
+    }
+}
+
+/// The last `transferOut` reported for a transfer and not recorded yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TransferOutReport {
+    /// The transaction reported.
+    pub hash: B256,
+    /// What the chain shows of it.
+    pub state: TransferOutState,
+    /// When it was first reported.
+    pub reported_at: DateTime<Utc>,
+    /// The payer's transaction found in its place.
+    #[serde(deserialize_with = "super::required")]
+    pub replaced_by: Option<B256>,
+    /// When it was first answered `unknown`: a day later the transfer may be dismissed.
+    #[serde(deserialize_with = "super::required")]
+    pub unknown_since: Option<DateTime<Utc>>,
+}
+
+open_enum! {
+    /// Why a transfer was dismissed, when not by its owner's plain dismissal.
+    pub enum CancelReason {
+        /// Its reported GMX `transferOut` was never found, nor a replacement, for a day: if it
+        /// never mined, its funds are in the GMX Account.
+        TransferOutUnknown = "transfer_out_unknown",
+    }
 }
 
 /// A transfer's prepared withdrawal, not yet signed.

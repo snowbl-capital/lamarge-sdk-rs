@@ -317,7 +317,7 @@
     "version": "v1",
     "solverChainId": "base",
     "solver": "0xf70da97812cb96acdf810712aa562db8dfa3dbef",
-    "salt": "0xa13e4084ce5d100e13392d990d40d3777eb5db2f4ac4dd470f6e5b48a61e6a6e",
+    "salt": "0xdc99a61be584c48c7e8b09ea291ee9d6c1e34247a5344b7468b819ad5bb25f9e",
     "inputs": [
      {
       "payment": {
@@ -332,7 +332,7 @@
         "recipient": "3",
         "currency": "0",
         "minimumAmount": "0",
-        "deadline": 1795262576,
+        "deadline": 1797797885,
         "extraData": "0x"
        },
        {
@@ -340,7 +340,7 @@
         "recipient": "0x000000000000000000000000000000000000dEaD",
         "currency": "0x00000000000000000000000000000000",
         "minimumAmount": "0",
-        "deadline": 1795262576,
+        "deadline": 1797797885,
         "extraData": "0x"
        }
       ]
@@ -352,17 +352,39 @@
       {
        "recipient": "0x000000000000000000000000000000000000dEaD",
        "currency": "0x00000000000000000000000000000000",
-       "minimumAmount": "9793139500",
-       "expectedAmount": "9992999500"
+       "minimumAmount": "9788239800",
+       "expectedAmount": "9987999800"
       }
      ],
      "calls": [],
-     "deadline": 1795262576,
+     "deadline": 1797797885,
      "extraData": "0x"
     },
     "fees": []
    },
-   "order_id": "0x67dcb435264ca38f9b65d3fac424c8db7391693cf2249b956a882f10f4507c6c"
+   "order_id": "0x9320a82920a82dc84dfbc43ae5cf44795c9ae45e3b430ec57e20bd1b158b7861",
+   "request": {
+    "from": {
+     "venue": "lighter"
+    },
+    "to": {
+     "venue": "hyperliquid"
+    },
+    "amount_in": "100000000",
+    "account": "3"
+   },
+   "relay_steps": {
+    "lighter_transfer": {
+     "toAccountIndex": 731033,
+     "assetIndex": 3,
+     "fromRouteType": 0,
+     "toRouteType": 0,
+     "amount": 100000000,
+     "usdcFee": 0,
+     "memo": "0x9320a82920a82dc84dfbc43ae5cf44795c9ae45e3b430ec57e20bd1b158b7861"
+    }
+   },
+   "measured": "2026-12-13"
   },
   "hyperliquid_to_aster": {
    "order": {

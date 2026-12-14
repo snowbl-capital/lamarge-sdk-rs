@@ -9,7 +9,7 @@ use super::Bridges;
 use crate::{
     Error, Result,
     error::{ErrorCode, Reason},
-    model::{Bridge, BridgeFunding},
+    model::{Bridge, BridgeFunding, BridgeProvider},
     transport::{Call, ops},
     types::{Amount, BridgeId, ClientId, MoveId},
 };
@@ -23,6 +23,10 @@ pub struct BridgeRequest {
     amount_in: Amount,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from_wallet: Option<WalletSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<BridgeProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_fee: Option<Amount>,
 }
 
 /// A wallet token a bridge starts from instead of the move's origin.
@@ -36,7 +40,13 @@ impl BridgeRequest {
     /// A bridge named `id` of `amount_in`, in the origin token's base units, from the move's
     /// origin.
     pub fn new(id: ClientId, amount_in: Amount) -> Self {
-        Self { client_bridge_id: id, amount_in, from_wallet: None }
+        Self {
+            client_bridge_id: id,
+            amount_in,
+            from_wallet: None,
+            provider: None,
+            origin_fee: None,
+        }
     }
 
     /// From the payer's `token` wallet on the origin chain `chain_id` instead (after a
@@ -44,6 +54,32 @@ impl BridgeRequest {
     #[must_use]
     pub fn from_wallet(mut self, chain_id: u64, token: Address) -> Self {
         self.from_wallet = Some(WalletSource { chain_id, token });
+        self
+    }
+
+    /// Through `provider`, the plan's ([`MoveQuote::bridge`](crate::model::MoveQuote::bridge));
+    /// Relay, the server's default, is not sent, so the request stays the one before providers
+    /// were named.
+    #[must_use]
+    pub fn provider(mut self, provider: BridgeProvider) -> Self {
+        self.provider = (provider != BridgeProvider::Relay).then_some(provider);
+        self
+    }
+
+    /// With [`Self::from_wallet`] from a venue origin: what that venue's withdrawal to the
+    /// wallet cost on top of `amount_in`, in the origin token's base units (Aster's fee). The
+    /// bridge's floor covers both. Zero is not sent.
+    #[must_use]
+    pub fn origin_fee(mut self, fee: Amount) -> Self {
+        self.origin_fee = (fee != Amount::ZERO).then_some(fee);
+        self
+    }
+
+    /// From Lighter: Lighter's transfer fee the plan counted, sent even when zero, so that a fee
+    /// Lighter changed since is refused (`SLIPPAGE`) rather than taken.
+    #[must_use]
+    pub fn lighter_fee(mut self, fee: Amount) -> Self {
+        self.origin_fee = Some(fee);
         self
     }
 }

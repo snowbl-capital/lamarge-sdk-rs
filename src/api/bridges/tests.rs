@@ -22,11 +22,20 @@ async fn every_call_sends_its_terms_with_the_session() {
     let pusd = address!("c011a7e12a19f7b1f670d46f03b03f3342e82dfb");
     let request =
         BridgeRequest::new(ClientId::new("move-1.bridge-1").unwrap(), Amount::from(100_000_000u64))
-            .from_wallet(137, pusd);
+            .from_wallet(137, pusd)
+            .provider(BridgeProvider::Relay);
     let create =
         Expect::post(format!("/v1/moves/{}/bridges", bridge.move_id), answer.clone()).bearer();
     served(&server, create, bridges.create(bridge.move_id, &request)).await.unwrap();
-    assert_eq!(sent(&server).await, fixture("bridge_request"));
+    // Relay, the server's default, and a zero origin fee are not sent: the request stays the one
+    // before either was named.
+    let mut expected = fixture("bridge_request");
+    expected.as_object_mut().unwrap().remove("provider");
+    expected.as_object_mut().unwrap().remove("origin_fee");
+    assert_eq!(sent(&server).await, expected);
+    let fee = BridgeRequest::new(ClientId::new("x").unwrap(), Amount::from(1u64))
+        .origin_fee(Amount::from(110_000_000_000_000_000u64));
+    assert_eq!(serde_json::to_value(fee).unwrap()["origin_fee"], "110000000000000000");
 
     let one = format!("/v1/bridges/{}", bridge.id);
     served(&server, Expect::get(&one, answer.clone()).bearer(), bridges.get(bridge.id))

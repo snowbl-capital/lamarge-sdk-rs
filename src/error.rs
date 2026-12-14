@@ -343,6 +343,8 @@ open_enum! {
         GroupedUnavailable = "grouped_unavailable",
         GroupedRoute = "grouped_route",
         FundsArriving = "funds_arriving",
+        /// A GMX `transferOut` reported for a transfer reverted: nothing left GMX.
+        Reverted = "reverted",
         WithdrawalSubmitted = "withdrawal_submitted",
         WithdrawalUnsigned = "withdrawal_unsigned",
         VenuePayment = "venue_payment",
@@ -362,6 +364,8 @@ open_enum! {
         Fenced = "fenced",
         ChainUnread = "chain_unread",
         ChainUnavailable = "chain_unavailable",
+        GasShort = "gas_short",
+        WithdrawalRecorded = "withdrawal_recorded",
     }
 }
 

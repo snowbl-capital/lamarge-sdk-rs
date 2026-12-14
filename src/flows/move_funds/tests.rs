@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, U256, hex, keccak256};
 use serde_json::{Value, json};
 use wiremock::{Mock, Request, ResponseTemplate, matchers::path_regex};
 
@@ -15,7 +15,7 @@ use crate::{
     flows::transfer::tests::simulated,
     model::MoveEndpoint,
     protocol::{
-        gmx,
+        cctp, gmx,
         relay::{bridge_authorization, bridge_send_asset, relay_order_id},
     },
     store::{Journal, MemoryStore},
@@ -63,6 +63,22 @@ struct Api {
     fenced_elsewhere: bool,
     /// The GMX withdrawal, once created.
     direct: Option<Value>,
+    /// What the bridges' funding names: Relay's depository, or CCTP's messenger.
+    spender: Address,
+    /// A field of every CCTP burn's terms the server answers otherwise.
+    burn_patch: Option<(&'static str, Value)>,
+    /// A reported hash leaves its bridge failed, for this `failure`.
+    failed_on_report: Option<Value>,
+    /// Hash reports answered 400, as lost, before one is taken.
+    lost_reports: u32,
+    /// The server reads no node of the bridges' origin chain.
+    unread: bool,
+    /// The move's Aster withdrawal's arrival, as the move shows it once withdrawn, after
+    /// `arrivals_before` in turn, one a read.
+    arrival: Option<Value>,
+    arrivals_before: Vec<Value>,
+    /// Whether the move shows its Aster withdrawal.
+    withdrawn: bool,
 }
 
 impl Api {
@@ -76,6 +92,11 @@ impl Api {
         view["max_fee_bps"] = self.request.get("max_fee_bps").cloned().unwrap_or(Value::Null);
         view["transfers"] = json!(self.transfers);
         view["bridges"] = json!(self.bridges);
+        view["withdrawals"] = json!([]);
+        if self.withdrawn {
+            let arrival = self.arrivals_before.first().cloned().or_else(|| self.arrival.clone());
+            view["withdrawals"] = json!([{"id": T1, "final": true, "arrival": arrival}]);
+        }
         let closed = self.closed.as_ref();
         view["closed_at"] = closed.map_or(Value::Null, |_| json!(time(0)));
         view["unallocated"] = closed.map_or(Value::Null, |body| body["unallocated"].clone());
@@ -118,6 +139,29 @@ impl Api {
             "data": self.order,
             "deadline": self.order["output"]["deadline"],
         });
+        if let Some(fee) = body.get("origin_fee") {
+            bridge["origin_fee"] = fee.clone();
+        }
+        // From Lighter, the transfer of the account the payer linked, LaMarge's key at nonce 5.
+        if self.request["from"]["venue"] == "lighter" {
+            let amount: u64 = body["amount_in"].as_str().unwrap().parse().unwrap();
+            let fee: u64 = body["origin_fee"].as_str().unwrap_or("0").parse().unwrap();
+            let id = relay_order_id(&self.order).unwrap();
+            let transfer = relay::bridge_lighter_transfer(id, 3, 254, 5, amount, fee);
+            let message = crate::protocol::lighter::transfer_message(&transfer, 304);
+            bridge["lighter"] = json!({"account_index": "3", "api_key_index": 254, "nonce": "5",
+                "message": message, "tx_hash": null});
+        }
+        if let Some(provider) = body.get("provider") {
+            let amount: u64 = body["amount_in"].as_str().unwrap().parse().unwrap();
+            let mut data = burn(&bridge["from"], &self.request, amount);
+            if let Some((field, value)) = &self.burn_patch {
+                data[*field] = value.clone();
+            }
+            let call = hex::decode(data["transactions"][1]["data"].as_str().unwrap()).unwrap();
+            bridge["provider"] = provider.clone();
+            bridge["order"] = json!({"id": keccak256(call), "data": data, "deadline": NOW + 600});
+        }
         bridge["origin_txs"] = json!([]);
         self.bridges.push(bridge.clone());
         bridge
@@ -130,7 +174,13 @@ impl Api {
         match route.as_str() {
             "GET /v1/moves/quote" => ok(self.quote.clone()),
             "POST /v1/moves" => ok(self.view()),
-            _ if route == format!("GET /v1/moves/{MOVE}") => ok(self.view()),
+            _ if route == format!("GET /v1/moves/{MOVE}") => {
+                let view = ok(self.view());
+                if self.withdrawn && !self.arrivals_before.is_empty() {
+                    self.arrivals_before.remove(0);
+                }
+                view
+            }
             _ if route == format!("POST /v1/moves/{MOVE}/close") => {
                 self.closed = Some(body);
                 ok(self.view())
@@ -207,10 +257,16 @@ impl Api {
         };
         match (verb, action) {
             ("GET", "") => {}
+            ("GET", "funding") if self.unread => {
+                return ResponseTemplate::new(502).set_body_json(json!({"error": {
+                    "code": "VENUE_UNAVAILABLE", "message": "unread", "status": 502,
+                    "reason": "chain_unread",
+                }}));
+            }
             ("GET", "funding") => {
                 return ok(json!({
                     "owner": self.request["payer"], "token": ARBITRUM_USDC,
-                    "spender": format!("{:#x}", relay::DEPOSITORY),
+                    "spender": format!("{:#x}", self.spender),
                     "balance": self.balance.to_string(), "allowance": self.allowance.to_string(),
                     "block": 1, "observed_at": time(0),
                 }));
@@ -219,10 +275,17 @@ impl Api {
             ("POST", "transactions") => {
                 let bridge = &mut self.bridges[at];
                 if let Some(hash) = body.get("tx_hash") {
+                    if self.lost_reports > 0 {
+                        self.lost_reports -= 1;
+                        return api_error(400, "VALIDATION_ERROR");
+                    }
                     bridge["origin_txs"].as_array_mut().unwrap().push(hash.clone());
                     bridge["state"] = json!("pending");
+                    if let Some(failure) = &self.failed_on_report {
+                        (bridge["state"], bridge["failure"]) = (json!("failed"), failure.clone());
+                    }
                 } else if body.get("unsent").is_some() {
-                    bridge["state"] = json!("failed");
+                    (bridge["state"], bridge["failure"]) = (json!("failed"), json!("unsent"));
                 } else if bridge["state"] == "prepared" {
                     bridge["state"] = json!("submitting");
                     if self.fenced_elsewhere {
@@ -290,6 +353,36 @@ impl TransactionSender for Wallet {
     }
 }
 
+/// A CCTP bridge's `order.data` as the server writes it, as `mock.test.ts`'s `cctpOrder()`: a fast
+/// burn of `amount` from Arbitrum into the recipient's `HyperCore` perps, 0.2 USDC of fee at most.
+fn burn(from: &Value, request: &Value, amount: u64) -> Value {
+    assert_eq!(from["chain_id"], ARBITRUM);
+    let recipient: Address = request["recipient"].as_str().unwrap().parse().unwrap();
+    let terms = cctp::CctpBurn {
+        source_domain: 3,
+        destination_domain: 19,
+        amount: U256::from(amount),
+        max_fee: U256::from(200_000u32),
+        threshold: 1000,
+        recipient,
+        dex: Some(0),
+    };
+    let approve = cctp::approve(U256::from(amount));
+    let lower = |address: Address| format!("{address:#x}");
+    json!({
+        "source_domain": 3, "destination_domain": 19, "messenger": lower(cctp::TOKEN_MESSENGER),
+        "burn_token": ARBITRUM_USDC, "amount": amount.to_string(), "max_fee": "200000",
+        "min_finality_threshold": 1000, "recipient": lower(recipient), "hypercore_dex": 0,
+        "mint_recipient": lower(cctp::FORWARDER), "destination_caller": lower(cctp::FORWARDER),
+        "hook_data": hex::encode_prefixed(cctp::cctp_hook_data(Some((recipient, 0))).unwrap()),
+        "transactions": [
+            {"chain_id": ARBITRUM, "to": ARBITRUM_USDC, "data": hex::encode_prefixed(approve)},
+            {"chain_id": ARBITRUM, "to": lower(cctp::TOKEN_MESSENGER),
+             "data": hex::encode_prefixed(cctp::cctp_burn_data(&terms).unwrap())},
+        ],
+    })
+}
+
 /// `move.test.ts`'s `quote()`.
 fn quote(lamarge: Option<Value>, bridge: Option<u64>, rest: u64, reason: Option<&str>) -> Value {
     let unavailable = if lamarge.is_some() { Value::Null } else { json!("no_liquidity") };
@@ -299,11 +392,13 @@ fn quote(lamarge: Option<Value>, bridge: Option<u64>, rest: u64, reason: Option<
         "bridge": bridge.map(|amount| json!({
             "provider": "relay", "amount_in": amount.to_string(), "amount_out": amount.to_string(),
             "minimum_out": amount.to_string(), "account_credit": null, "wallet_surplus": null,
-            "eta_seconds": 10,
+            "fees": {"provider": "0", "gas": null, "origin": "0"}, "eta_seconds": 10,
         })),
         "bridge_unavailable": reason,
         "unallocated": rest.to_string(),
         "unallocated_reason": reason,
+        "mode": "fast", "amount_out": "0", "eta_seconds": 10,
+        "modes": {"fast": null, "cheapest": null},
     })
 }
 
@@ -311,7 +406,7 @@ fn quote(lamarge: Option<Value>, bridge: Option<u64>, rest: u64, reason: Option<
 fn one_take() -> Value {
     let leg = json!({"from": "hyperliquid", "to": "polymarket", "amount_in": "1000000",
                      "amount_out": "1005000", "parts": 1, "taker_fee": "0", "taker_fee_bps": 0});
-    json!({"budget": "1000000", "route": {
+    json!({"budget": "1000000", "eta_seconds": 60, "route": {
         "from": "hyperliquid", "to": "polymarket", "amount_in": "1000000", "amount_out": "1005000",
         "capped": false, "destination": "venue", "minimum_received": null, "legs": [leg],
     }})
@@ -363,6 +458,14 @@ impl Scenario {
             allowance: U256::ZERO,
             fenced_elsewhere: false,
             direct: None,
+            spender: relay::DEPOSITORY,
+            burn_patch: None,
+            failed_on_report: None,
+            lost_reports: 0,
+            unread: false,
+            arrival: None,
+            arrivals_before: Vec::new(),
+            withdrawn: false,
         }));
         let shared = Arc::clone(&api);
         Mock::given(path_regex(r"^/v1/(moves|bridges|direct)"))
@@ -572,6 +675,110 @@ async fn a_deposit_of_unknown_outcome_is_never_asked_again() {
     assert_eq!(bridge["origin_txs"], json!([format!("{HASH:#x}")]));
 }
 
+/// "a CCTP plan burns from the wallet: the messenger approved when short, then the rebuilt burn,
+/// fenced and reported".
+#[tokio::test]
+async fn a_cctp_plan_burns_from_the_wallet_approving_the_messenger_when_short() {
+    let mut plan = quote(None, Some(HUNDRED), 0, None);
+    plan["bridge"]["provider"] = json!("cctp_fast");
+    let s = Scenario::from_wallet(plan.clone()).await;
+    s.edit(|api| api.spender = cctp::TOKEN_MESSENGER);
+    closed(s.run().await);
+    let asked = s.harness.bodies("POST", &format!("/v1/moves/{MOVE}/bridges")).await;
+    let request = json!({"client_bridge_id": format!("{MOVE}.b"), "amount_in": HUNDRED.to_string(),
+        "provider": "cctp_fast"});
+    assert_eq!(asked, vec![request]);
+    let [bridge] = s.bridges().try_into().unwrap();
+    let steps = &bridge["order"]["data"]["transactions"];
+    let [approve, burned] = s.sent().try_into().unwrap();
+    assert_eq!((approve.chain_id, approve.to), (ARBITRUM, ARBITRUM_USDC.parse().unwrap()));
+    assert_eq!(hex::encode_prefixed(&approve.data), steps[0]["data"].as_str().unwrap());
+    assert_eq!((burned.chain_id, burned.to), (ARBITRUM, cctp::TOKEN_MESSENGER));
+    assert_eq!(hex::encode_prefixed(&burned.data), steps[1]["data"].as_str().unwrap());
+    assert_eq!(bridge["origin_txs"], json!([format!("{HASH:#x}")]));
+
+    // A burn whose terms differ from the move's is never sent.
+    let tampered = Scenario::from_wallet(plan).await;
+    tampered.edit(|api| {
+        api.spender = cctp::TOKEN_MESSENGER;
+        api.burn_patch = Some(("max_fee", json!("99999999")));
+    });
+    let Err(Error::Verification(error)) = tampered.run().await else { panic!("refused") };
+    assert_eq!((error.kind, error.detail), (VerificationKind::Differs, details::BURN_MAX_FEE));
+    assert!(tampered.sent().is_empty());
+}
+
+/// "a burn reported to a bridge read failed is never taken as debiting nothing: the move waits,
+/// its part counted, no other bridge made".
+#[tokio::test]
+async fn a_burn_reported_to_a_bridge_read_failed_is_never_taken_as_debiting_nothing() {
+    let mut plan = quote(None, Some(HUNDRED), 0, None);
+    plan["bridge"]["provider"] = json!("cctp_fast");
+    let s = Scenario::from_wallet(plan).await;
+    // The bridge reads failed as the hash is reported, for no reason that proves nothing was
+    // debited: neither run, nor the next, makes another bridge.
+    s.edit(|api| {
+        api.spender = cctp::TOKEN_MESSENGER;
+        api.failed_on_report = Some(Value::Null);
+    });
+    for _ in 0..2 {
+        assert_eq!(waiting(s.run().await), MoveWait::Bridge);
+        let made = s.harness.bodies("POST", &format!("/v1/moves/{MOVE}/bridges")).await;
+        assert_eq!((made.len(), s.sent().len()), (1, 2), "one approve, one burn");
+        let parts = &s.budget().await["parts"];
+        assert_eq!((parts.as_array().unwrap().len(), &parts[0]["released"]), (1, &Value::Null));
+    }
+}
+
+/// "a burn journalled but never reported is reported first when the move resumes: no second
+/// burn, whatever state its bridge shows".
+#[tokio::test]
+async fn a_burn_journalled_but_never_reported_is_reported_first_when_the_move_resumes() {
+    let mut plan = quote(None, Some(HUNDRED), 0, None);
+    plan["bridge"]["provider"] = json!("cctp_fast");
+    let s = Scenario::from_wallet(plan).await;
+    s.edit(|api| {
+        api.spender = cctp::TOKEN_MESSENGER;
+        api.lost_reports = 1;
+    });
+    // Run 1 burns, and its report is lost.
+    assert_eq!(waiting(s.run().await), MoveWait::Bridge);
+    // Whatever the bridge then shows, failed here, run 2 reports the journalled hash and makes no
+    // other bridge.
+    s.edit(|api| {
+        api.bridges[0]["state"] = json!("failed");
+        api.failed_on_report = Some(Value::Null);
+    });
+    assert_eq!(waiting(s.run().await), MoveWait::Bridge);
+    let made = s.harness.bodies("POST", &format!("/v1/moves/{MOVE}/bridges")).await;
+    assert_eq!((made.len(), s.sent().len()), (1, 2), "one approve, one burn");
+    let [bridge] = s.bridges().try_into().unwrap();
+    assert_eq!(bridge["origin_txs"], json!([format!("{HASH:#x}")]));
+    let parts = &s.budget().await["parts"];
+    assert_eq!((parts.as_array().unwrap().len(), &parts[0]["released"]), (1, &Value::Null));
+}
+
+/// "a burn that reverted frees its part: the move bridges it again and closes".
+#[tokio::test]
+async fn a_burn_that_reverted_frees_its_part_and_the_move_closes() {
+    let mut plan = quote(None, Some(HUNDRED), 0, None);
+    plan["bridge"]["provider"] = json!("cctp_fast");
+    let s = Scenario::from_wallet(plan).await;
+    // The first burn reverted: the server fails its bridge as reverted, holding its hash.
+    s.edit(|api| {
+        api.spender = cctp::TOKEN_MESSENGER;
+        api.failed_on_report = Some(json!("reverted"));
+    });
+    assert_eq!(waiting(s.run().await), MoveWait::Bridge);
+    s.edit(|api| api.failed_on_report = None);
+    closed(s.run().await);
+    let states: Vec<Value> = s.bridges().iter().map(|bridge| bridge["state"].clone()).collect();
+    assert_eq!(states, [json!("failed"), json!("pending")]);
+    let parts = &s.budget().await["parts"];
+    assert_eq!((&parts[0]["released"], &parts[1]["released"]), (&json!(true), &Value::Null));
+    assert_eq!(s.closed().unwrap()["unallocated"], "0");
+}
+
 /// "funds not yet in the wallet wait, without sending a deposit that would revert".
 #[tokio::test]
 async fn funds_not_yet_in_the_wallet_wait_before_any_approval_or_fence() {
@@ -715,14 +922,14 @@ async fn no_bridge_leaves_a_blocked_origin_its_rest_unallocated() {
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
 }
 
-/// No bridge leaves a venue settled inside itself (Lighter, Aster): the rest is unallocated.
+/// "a Lighter part with no priced fee, or one its fee takes whole, sends nothing".
 #[tokio::test]
-async fn a_venue_settled_inside_itself_leaves_the_rest_unallocated() {
-    let ends = (json!({"venue": "aster"}), json!({"venue": "hyperliquid"}));
-    let quote = quote(None, Some(HUNDRED), 0, None);
-    let s = Scenario::new(ends, (HUNDRED, HUNDRED), quote, "arbitrum_to_hyperliquid", None).await;
+async fn a_lighter_part_with_no_priced_fee_sends_nothing() {
+    let ends = (json!({"venue": "lighter"}), json!({"venue": "hyperliquid"}));
+    let quote = quote(None, None, HUNDRED, Some("provider_unavailable"));
+    let s = Scenario::new(ends, (HUNDRED, HUNDRED), quote, "lighter_to_hyperliquid", None).await;
     closed(s.run().await);
-    assert_eq!(s.closed().unwrap(), closing(HUNDRED, "unsupported"));
+    assert_eq!(s.closed().unwrap(), closing(HUNDRED, "provider_unavailable"));
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
 }
 
@@ -748,6 +955,78 @@ async fn concurrent_first_reads_share_one_quote_and_other_terms_are_refused() {
     );
     let other = MoveFundsRequest::new(other, MoveRecipient::Address(me)).unwrap();
     assert!(matches!(session.move_plan(&other).await, Err(Error::InvalidRequest(_))));
+}
+
+/// "the first quote's mode is asked once, and the plan keeps the provider it took".
+#[tokio::test]
+async fn the_first_quotes_mode_is_asked_once_and_the_plan_keeps_its_provider() {
+    let mut s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
+    s.request = s.request.clone().mode(MoveMode::Cheapest);
+    let session = s.harness.session_with(s.journal.clone()).await;
+    let plan = session.move_plan(&s.request).await.unwrap();
+    assert_eq!(plan.provider, Some(BridgeProvider::Relay));
+    let asked = s.harness.requests("GET", "/v1/moves/quote").await;
+    let mode = asked[0].url.query_pairs().find(|(name, _)| name == "mode");
+    assert_eq!(mode.map(|(_, value)| value.into_owned()).as_deref(), Some("cheapest"));
+    // It names the providers this crate carries out: the plan takes no other.
+    let providers = asked[0].url.query_pairs().find(|(name, _)| name == "providers");
+    assert_eq!(
+        providers.map(|(_, value)| value.into_owned()).as_deref(),
+        Some("relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter")
+    );
+    // A request persisted before the mode was named still reads, without one.
+    let mut persisted = serde_json::to_value(&s.request).unwrap();
+    persisted.as_object_mut().unwrap().remove("mode");
+    let old: MoveFundsRequest = serde_json::from_value(persisted).unwrap();
+    assert_eq!(old.mode, None);
+    // Without one the crate asks fast: the API keeps the plan from before modes for requests
+    // naming none.
+    let fresh = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
+    let session = fresh.harness.session_with(fresh.journal.clone()).await;
+    session.move_plan(&fresh.request).await.unwrap();
+    let asked = fresh.harness.requests("GET", "/v1/moves/quote").await;
+    let mode = asked[0].url.query_pairs().find(|(name, _)| name == "mode");
+    assert_eq!(mode.map(|(_, value)| value.into_owned()).as_deref(), Some("fast"));
+    // A plan journalled before providers were named still reads, and bridges through Relay.
+    let mut stored = serde_json::to_value(&plan).unwrap();
+    stored.as_object_mut().unwrap().remove("provider");
+    let stored: MovePlan = serde_json::from_value(stored).unwrap();
+    assert_eq!(stored.provider, None);
+}
+
+/// "the first quote's mode is asked once, and the plan keeps the provider it took": a provider
+/// this crate cannot check is never asked for.
+#[tokio::test]
+async fn a_provider_the_crate_cannot_check_is_never_asked_for() {
+    let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
+    let session = s.harness.session_with(s.journal.clone()).await;
+    let part = BridgePart {
+        move_id: MOVE.parse().unwrap(),
+        request: &s.request.terms,
+        recipient: s.request.recipient,
+        id: ClientId::new("x").unwrap(),
+        amount_in: Amount::from(1u64),
+        from_wallet: None,
+        origin_fee: Amount::ZERO,
+        provider: "teleport".parse().unwrap(),
+        poll_interval: Duration::from_millis(1),
+        arrival_timeout: Duration::from_millis(1),
+    };
+    let Err(Error::Verification(error)) = bridging::run(&session, &part, None).await else {
+        panic!("refused")
+    };
+    assert_eq!(
+        (error.kind, error.detail),
+        (VerificationKind::Unsupported, details::BRIDGE_PROVIDER)
+    );
+    assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
+    // Relay is not named: the request stays the one before providers were named.
+    let body = serde_json::to_value(
+        crate::api::BridgeRequest::new(ClientId::new("x").unwrap(), Amount::from(1u64))
+            .provider(BridgeProvider::Relay),
+    )
+    .unwrap();
+    assert!(body.get("provider").is_none());
 }
 
 /// A quote that does not add up to the move's `amount_in` creates nothing.
@@ -920,4 +1199,301 @@ fn an_unpaid_transfer_still_converting_is_never_cancelled() {
     taken["conversion"] = Value::Null;
     taken["take_id"] = json!(T1);
     assert!(!dismissable(&serde_json::from_value(taken).unwrap()));
+}
+
+/// 10 USDT of Aster base units.
+const TEN_USDT: u64 = 10_000_000_000_000_000_000;
+/// Aster's BSC fee as the plan priced it: 0.11 USDT.
+const ASTER_FEE: u64 = 110_000_000_000_000_000;
+
+/// From Aster to Hyperliquid, 10 USDT for at least 9.8 USDC, the plan's bridge pricing Aster's
+/// 0.11 USDT fee; Aster's BSC chain answers `fee` and `withdrawable`, and its withdrawal
+/// arrives.
+async fn aster(fee: u64, withdrawable: u64) -> Scenario {
+    let mut plan = quote(None, Some(TEN_USDT), 0, None);
+    plan["bridge"]["fees"]["origin"] = json!("110000");
+    aster_planned(plan, fee, withdrawable, None).await
+}
+
+/// The move's Aster withdrawal of `amount` with `fee`, as the move shows it in `state`.
+fn arrival(state: &str, amount: u64, fee: u64) -> Value {
+    json!({"state": state, "amount": amount.to_string(), "fee": fee.to_string(),
+        "tx_hash": (state == "arrived").then(|| format!("0x{}", "22".repeat(32)))})
+}
+
+/// The server's refusal of a move's Aster withdrawal with `reason`, nothing recorded.
+fn withdrawal_refused(reason: &str) -> ResponseTemplate {
+    ResponseTemplate::new(409).set_body_json(json!({"error": {
+        "code": "STATE_CONFLICT", "message": reason, "retryable": false, "reason": reason,
+    }}))
+}
+
+/// [`aster`] under `plan`, the withdrawal answered `withdrawal` in turn (relayed when `None`),
+/// its arrival shown as arrived once one is posted.
+async fn aster_planned(
+    plan: Value,
+    fee: u64,
+    withdrawable: u64,
+    withdrawal: Option<Vec<ResponseTemplate>>,
+) -> Scenario {
+    let ends = (json!({"venue": "aster"}), json!({"venue": "hyperliquid"}));
+    let s = Scenario::new(ends, (TEN_USDT, 9_800_000), plan, "arbitrum_to_hyperliquid", None).await;
+    let me = s.harness.address();
+    let chains = json!({"venue": "aster", "chains": [{"chain_id": 56, "name": "BSC",
+        "withdrawable": withdrawable.to_string(), "fee": fee.to_string()}]});
+    s.harness.mount("GET", "/v1/withdrawals/chains", vec![ok(chains)]).await;
+    s.harness.mount("GET", "/v1/balances", vec![ok(json!([balance("aster", me, None)]))]).await;
+    let units = |amount: u64| {
+        format!("{}.{:02}", amount / 10u64.pow(18), amount % 10u64.pow(18) / 10u64.pow(16))
+    };
+    let typed = json!({
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"}, {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"}, {"name": "verifyingContract", "type": "address"},
+            ],
+            "Action": [
+                {"name": "type", "type": "string"}, {"name": "destination", "type": "address"},
+                {"name": "destination Chain", "type": "string"}, {"name": "token", "type": "string"},
+                {"name": "amount", "type": "string"}, {"name": "fee", "type": "string"},
+                {"name": "nonce", "type": "uint256"}, {"name": "aster chain", "type": "string"},
+            ],
+        },
+        "primaryType": "Action",
+        "domain": {"name": "Aster", "version": "1", "chainId": 56, "verifyingContract": Address::ZERO},
+        "message": {
+            "type": "Withdraw", "destination": format!("{me:#x}"), "destination Chain": "BSC",
+            "token": "USDT", "amount": units(TEN_USDT), "fee": units(fee),
+            "nonce": (NOW * 1_000_000).to_string(), "aster chain": "Mainnet",
+        },
+    });
+    s.harness
+        .mount("POST", "/v1/withdrawals/prepare", vec![ok(json!({"typed_data": typed}))])
+        .await;
+    let mut relayed = fixture("transfer_page/data/0/withdrawal");
+    (relayed["venue"], relayed["state"], relayed["from_dex"]) =
+        (json!("aster"), json!("relayed"), Value::Null);
+    // The move shows its withdrawal once one is posted.
+    let answers = script(withdrawal.unwrap_or_else(|| vec![ok(relayed)]));
+    let api = Arc::clone(&s.api);
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/withdrawals"))
+        .respond_with(move |request: &Request| {
+            api.lock().unwrap().withdrawn = true;
+            answers(request)
+        })
+        .mount(&s.harness.server)
+        .await;
+    s.edit(|api| api.arrival = Some(arrival("arrived", TEN_USDT - fee, fee)));
+    s
+}
+
+/// "an Aster origin withdraws the part less Aster's fee to the signer's BSC wallet once, then
+/// bridges it there" and "a bridge refused after Aster's withdrawal leaves the funds in the
+/// signer's wallet, said so".
+#[tokio::test]
+async fn an_aster_origin_withdraws_the_part_less_its_fee_and_bridges_it_with_that_fee() {
+    let s = aster(ASTER_FEE, u64::MAX).await;
+    s.edit(|api| api.refusals = vec![api_error(422, "SLIPPAGE")]);
+    closed(s.run().await);
+    let arrives = (TEN_USDT - ASTER_FEE).to_string();
+    let [prepared] = s.harness.bodies("POST", "/v1/withdrawals/prepare").await.try_into().unwrap();
+    assert_eq!(
+        prepared,
+        json!({"venue": "aster", "amount": arrives, "to": "signer", "chain_id": 56})
+    );
+    let [submitted] = s.harness.bodies("POST", "/v1/withdrawals").await.try_into().unwrap();
+    assert_eq!(submitted["move_id"], MOVE);
+    let route = format!("/v1/moves/{MOVE}/bridges");
+    let [bridge] = s.harness.bodies("POST", &route).await.try_into().unwrap();
+    let wallet = json!({"chain_id": 56, "token": format!("{:#x}", deployments::ASTER.token)});
+    assert_eq!(
+        (&bridge["amount_in"], &bridge["from_wallet"], &bridge["origin_fee"]),
+        (&json!(arrives), &wallet, &json!(ASTER_FEE.to_string()))
+    );
+    // What the withdrawal put in the wallet stays there, said so.
+    assert_eq!(s.closed().unwrap(), closing(TEN_USDT, "left_in_wallet"));
+    assert!(s.sent().is_empty());
+}
+
+/// "Aster's fee above the plan's or past the floor, or a BSC limit short of the part, withdraws
+/// nothing".
+#[tokio::test]
+async fn asters_fee_above_the_plan_or_a_short_limit_withdraws_nothing() {
+    for (fee, withdrawable, reason) in [
+        (ASTER_FEE + 10u64.pow(16), u64::MAX, "slippage"),
+        (TEN_USDT, u64::MAX, "below_minimum"),
+        (ASTER_FEE, TEN_USDT - 1, "withdrawal_refused"),
+    ] {
+        let s = aster(fee, withdrawable).await;
+        closed(s.run().await);
+        assert_eq!(s.closed().unwrap(), closing(TEN_USDT, reason), "{reason}");
+        assert_eq!(s.count("POST", "/v1/withdrawals/prepare").await, 0, "{reason}");
+        assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0, "{reason}");
+    }
+}
+
+/// "with no bridge priced, an Aster origin withdraws nothing": a passing refusal at the plan
+/// leaves the part on Aster, unallocated, its fee never checked against nothing.
+#[tokio::test]
+async fn an_aster_origin_with_no_bridge_priced_withdraws_nothing() {
+    let plan = quote(None, None, TEN_USDT, Some("provider_unavailable"));
+    let s = aster_planned(plan, ASTER_FEE, u64::MAX, None).await;
+    closed(s.run().await);
+    assert_eq!(s.closed().unwrap(), closing(TEN_USDT, "provider_unavailable"));
+    assert_eq!(s.count("GET", "/v1/withdrawals/chains").await, 0);
+    assert_eq!(s.count("POST", "/v1/withdrawals/prepare").await, 0);
+    assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
+}
+
+/// "the bridge waits for the withdrawal's own arrival on BSC, and a move whose arrival is never
+/// seen ends": nothing is bridged while the server has not seen Aster's payout.
+#[tokio::test]
+async fn an_aster_bridge_waits_for_its_withdrawals_own_arrival() {
+    let s = aster(ASTER_FEE, u64::MAX).await;
+    s.edit(|api| api.arrival = Some(arrival("waiting", TEN_USDT - ASTER_FEE, ASTER_FEE)));
+    assert_eq!(waiting(s.run().await), MoveWait::Withdrawal);
+    assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
+    s.edit(|api| api.arrival = Some(arrival("unseen", TEN_USDT - ASTER_FEE, ASTER_FEE)));
+    closed(s.run().await);
+    assert_eq!(s.closed().unwrap(), closing(TEN_USDT, "arrival_unseen"));
+    assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
+}
+
+/// "without the BNB its bridge needs on BSC, an Aster origin withdraws nothing, for a lasting
+/// reason": as the plan says, or as the server says when the withdrawal is recorded.
+#[tokio::test]
+async fn an_aster_origin_without_bnb_withdraws_nothing() {
+    let plan = quote(None, None, TEN_USDT, Some("gas_short"));
+    let s = aster_planned(plan, ASTER_FEE, u64::MAX, None).await;
+    closed(s.run().await);
+    assert_eq!(s.closed().unwrap(), closing(TEN_USDT, "gas_short"));
+    assert_eq!(s.count("POST", "/v1/withdrawals/prepare").await, 0);
+    let mut plan = quote(None, Some(TEN_USDT), 0, None);
+    plan["bridge"]["fees"]["origin"] = json!("110000");
+    let refused = Some(vec![withdrawal_refused("gas_short")]);
+    let s = aster_planned(plan, ASTER_FEE, u64::MAX, refused).await;
+    closed(s.run().await);
+    assert_eq!(s.closed().unwrap(), closing(TEN_USDT, "gas_short"));
+    assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
+}
+
+/// "another store's withdrawal the move shows is followed and bridged: nothing prepared or
+/// signed": the bridge carries what that withdrawal delivers, with its fee.
+#[tokio::test]
+async fn another_stores_aster_withdrawal_is_followed() {
+    let mut plan = quote(None, Some(TEN_USDT), 0, None);
+    plan["bridge"]["fees"]["origin"] = json!("110000");
+    let s = aster_planned(plan, ASTER_FEE, u64::MAX, None).await;
+    let (other, other_fee) = (TEN_USDT - 2 * ASTER_FEE, ASTER_FEE);
+    s.edit(|api| {
+        api.withdrawn = true;
+        api.arrival = Some(arrival("arrived", other, other_fee));
+        api.refusals = vec![api_error(422, "SLIPPAGE")];
+    });
+    closed(s.run().await);
+    let [bridge] =
+        s.harness.bodies("POST", &format!("/v1/moves/{MOVE}/bridges")).await.try_into().unwrap();
+    assert_eq!(
+        (&bridge["amount_in"], &bridge["origin_fee"]),
+        (&json!(other.to_string()), &json!(other_fee.to_string()))
+    );
+    assert_eq!(s.count("POST", "/v1/withdrawals/prepare").await, 0);
+    assert_eq!(s.count("POST", "/v1/withdrawals").await, 0);
+}
+
+/// "a withdrawal another store recorded meanwhile is only followed: one post, one signature,
+/// never refused later": later posts would be refused as expired.
+#[tokio::test]
+async fn an_aster_withdrawal_recorded_meanwhile_is_only_followed() {
+    let mut plan = quote(None, Some(TEN_USDT), 0, None);
+    plan["bridge"]["fees"]["origin"] = json!("110000");
+    let answers =
+        vec![withdrawal_refused("withdrawal_recorded"), api_error(400, "WITHDRAWAL_EXPIRED")];
+    let mut s = aster_planned(plan, ASTER_FEE, u64::MAX, Some(answers)).await;
+    // Waits long enough for the recorded withdrawal however slow the machine: it ends once it
+    // arrived.
+    s.request = s.request.clone().arrival_timeout(Duration::from_secs(10));
+    let waiting = arrival("waiting", TEN_USDT - ASTER_FEE, ASTER_FEE);
+    s.edit(|api| {
+        api.arrivals_before = vec![waiting; 5];
+        api.refusals = vec![api_error(422, "SLIPPAGE")];
+    });
+    closed(s.run().await);
+    assert_eq!(s.count("POST", "/v1/withdrawals").await, 1);
+    assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 1);
+}
+
+/// "funds Aster sent to BSC are deposited only once the server shows them there": funds a
+/// venue's withdrawal brings are never deposited where the server reads no node of the chain.
+#[tokio::test]
+async fn funds_a_venue_withdrawal_brings_are_never_deposited_unseen() {
+    let ends = (json!({"venue": "gmx"}), json!({"venue": "hyperliquid"}));
+    let quote = quote(None, Some(HUNDRED), 0, None);
+    let s =
+        Scenario::new(ends, (HUNDRED, 90_000_000), quote, "arbitrum_to_hyperliquid", None).await;
+    s.edit(|api| api.unread = true);
+    assert_eq!(waiting(s.run().await), MoveWait::Withdrawal);
+    let [transfer_out] = s.sent().try_into().unwrap();
+    assert_eq!(transfer_out.to, gmx::TRANSFER_ROUTER);
+    s.edit(|api| api.unread = false);
+    closed(s.run().await);
+    assert_eq!(s.sent().len(), 2);
+}
+
+/// "a Lighter origin signs one transfer to Relay's account of the part less Lighter's fee, its
+/// memo the order's id", on Relay's live order from Lighter account 3.
+#[tokio::test]
+async fn a_lighter_origin_signs_one_transfer_to_relays_account() {
+    let ends = (json!({"venue": "lighter"}), json!({"venue": "hyperliquid"}));
+    let mut plan = quote(None, Some(HUNDRED + 1_000_000), 0, None);
+    plan["bridge"]["fees"]["origin"] = json!("1000000");
+    let amounts = (HUNDRED + 1_000_000, 90_000_000);
+    let s = Scenario::new(ends, amounts, plan, "lighter_to_hyperliquid", None).await;
+    let me = s.harness.address();
+    s.harness
+        .mount("GET", "/v1/balances", vec![ok(json!([balance("lighter", me, Some("3"))]))])
+        .await;
+    s.harness.lighter_owner(3, me).await;
+    closed(s.run().await);
+    let route = format!("/v1/moves/{MOVE}/bridges");
+    let [created] = s.harness.bodies("POST", &route).await.try_into().unwrap();
+    assert_eq!(
+        created,
+        json!({"client_bridge_id": format!("{MOVE}.b"), "amount_in": HUNDRED.to_string(),
+            "origin_fee": "1000000"})
+    );
+    let bridge = s.bridges()[0].clone();
+    let signed = s
+        .harness
+        .bodies("POST", &format!("/v1/bridges/{}/signatures", bridge["id"].as_str().unwrap()))
+        .await;
+    assert_eq!(signed.len(), 1);
+    let message = bridge["lighter"]["message"].as_str().unwrap();
+    let digest = alloy_primitives::eip191_hash_message(message.as_bytes());
+    let signature: alloy_primitives::Signature =
+        signed[0]["l1_signature"].as_str().unwrap().parse().unwrap();
+    assert_eq!(signature.recover_address_from_prehash(&digest).unwrap(), me);
+    assert!(message.contains("to: 0x00000000000b2799 (route 0x0000000000000000)"), "{message}");
+    let order = bridge["order"]["id"].as_str().unwrap().trim_start_matches("0x").to_owned();
+    assert!(message.contains(&format!("memo: {order}")), "{message}");
+    assert_eq!(s.closed().unwrap(), json!({"unallocated": "0"}));
+    assert_eq!(s.harness.flow_signatures(), 1);
+    // A message other than the transfer rebuilt from the part's own terms is never signed.
+    let ends = (json!({"venue": "lighter"}), json!({"venue": "hyperliquid"}));
+    let mut plan = quote(None, Some(HUNDRED + 1_000_000), 0, None);
+    plan["bridge"]["fees"]["origin"] = json!("0");
+    let other = Scenario::new(ends, amounts, plan, "lighter_to_hyperliquid", None).await;
+    other
+        .harness
+        .mount(
+            "GET",
+            "/v1/balances",
+            vec![ok(json!([balance("lighter", other.harness.address(), Some("3"))]))],
+        )
+        .await;
+    other.harness.lighter_owner(3, other.harness.address()).await;
+    // The leg carries 101 USDC against Relay's order of 100: the order is refused before any message.
+    assert!(other.run().await.is_err());
+    assert_eq!(other.harness.flow_signatures(), 0);
 }

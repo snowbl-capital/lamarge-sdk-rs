@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     Error,
     error::VerificationKind,
-    protocol::relay::relay_order_id,
+    protocol::{cctp, relay::relay_order_id},
     testing::{NOW, OTHER, harness::*, json::fixture},
     types::{ClientId, HyperliquidNonce, VenueId},
 };
@@ -176,6 +176,89 @@ async fn a_wallet_bridge_returns_the_checked_deposit_after_reading_the_lighter_o
     assert!(matches!(refused, Error::Verification(e) if e.detail == details::DESTINATION_OWNER));
     let refused = session.sign_bridge(&bridge, &terms(&case, me, lighter)).await.unwrap_err();
     assert!(matches!(refused, Error::Verification(e) if e.detail == details::BRIDGE_ORIGIN));
+    assert_eq!(harness.flow_signatures(), 0);
+}
+
+/// A CCTP bridge's deposit is the burn its terms and the pins rebuild, approving the messenger;
+/// it is never signed as a `HyperCore` bridge.
+#[tokio::test]
+async fn a_cctp_bridge_returns_the_rebuilt_burn_approving_the_messenger() {
+    let harness = Harness::new().await;
+    let session = harness.session().await;
+    let me = harness.address();
+    let usdc = deployments_usdc();
+    let amount = U256::from(100_000_000u64);
+    let burn = cctp::CctpBurn {
+        source_domain: 3,
+        destination_domain: 19,
+        amount,
+        max_fee: U256::from(200_000u32),
+        threshold: 1000,
+        recipient: me,
+        dex: Some(0),
+    };
+    let call = cctp::cctp_burn_data(&burn).unwrap();
+    let lower = |address: Address| format!("{address:#x}");
+    let data = json!({
+        "source_domain": 3, "destination_domain": 19, "messenger": lower(cctp::TOKEN_MESSENGER),
+        "burn_token": lower(usdc), "amount": "100000000", "max_fee": "200000",
+        "min_finality_threshold": 1000, "recipient": lower(me), "hypercore_dex": 0,
+        "mint_recipient": lower(cctp::FORWARDER), "destination_caller": lower(cctp::FORWARDER),
+        "hook_data": alloy_primitives::hex::encode_prefixed(cctp::cctp_hook_data(Some((me, 0))).unwrap()),
+        "transactions": [
+            {"chain_id": 42161, "to": lower(usdc), "data": alloy_primitives::hex::encode_prefixed(cctp::approve(amount))},
+            {"chain_id": 42161, "to": lower(cctp::TOKEN_MESSENGER), "data": alloy_primitives::hex::encode_prefixed(&call)},
+        ],
+    });
+    let mut view = fixture("move/bridges/0");
+    view["provider"] = json!("cctp_fast");
+    view["order"] =
+        json!({"id": alloy_primitives::keccak256(&call), "data": data, "deadline": NOW + 600});
+    view["from"] = json!({"venue": "wallet", "chain_id": 42161, "token": usdc});
+    view["to"] = json!({"venue": "hyperliquid"});
+    view["payer"] = json!(me);
+    view["state"] = json!("prepared");
+    view["nonce"] = Value::Null;
+    let bridge: Bridge = serde_json::from_value(view).unwrap();
+    let route = format!("/v1/bridges/{}/funding", bridge.id);
+    let funds = |spender: Address| {
+        let mut funds = fixture("bridge_funding");
+        funds["owner"] = json!(me);
+        funds["token"] = json!(usdc);
+        funds["spender"] = json!(spender);
+        funds["allowance"] = json!("0");
+        funds["balance"] = json!("100000000");
+        ok(funds)
+    };
+    harness
+        .mount("GET", &route, vec![funds(cctp::TOKEN_MESSENGER), funds(relay::DEPOSITORY)])
+        .await;
+    let id = ClientId::new("move-1").unwrap();
+    let recipient = MoveRecipient::Address(me);
+    let request = MoveRequest::new(
+        id,
+        MoveEndpoint::wallet(42161, usdc),
+        serde_json::from_value(json!({"venue": "hyperliquid"})).unwrap(),
+        Amount::new(amount),
+        Amount::from(99_000_000u64),
+        me,
+        &recipient,
+    );
+    let terms = BridgeTerms::for_move(&request, recipient, Amount::new(amount)).unwrap();
+    let deposit = session.bridge_deposit(&bridge, &terms).await.unwrap();
+    let approve = deposit.approve.unwrap();
+    assert_eq!((approve.to, approve.data), (usdc, cctp::approve(amount)));
+    assert_eq!((deposit.deposit.to, deposit.deposit.data), (cctp::TOKEN_MESSENGER, call));
+    // Funds read toward Relay's depository are not the burn's.
+    let elsewhere = session.bridge_deposit(&bridge, &terms).await.unwrap_err();
+    assert!(matches!(elsewhere, Error::Verification(e) if e.detail == details::BRIDGE_FUNDING));
+    let refused = session.sign_bridge(&bridge, &terms).await.unwrap_err();
+    assert!(matches!(refused, Error::Verification(e) if e.detail == details::BRIDGE_PROVIDER));
+    // Within 30 s of its window's end, a burn is not handed out: its fee may be short by then.
+    let mut late = bridge.clone();
+    late.order.deadline = u64::try_from(NOW + 20).unwrap();
+    let stale = session.bridge_deposit(&late, &terms).await.unwrap_err();
+    assert!(matches!(stale, Error::Verification(e) if e.detail == details::BRIDGE_DEADLINE));
     assert_eq!(harness.flow_signatures(), 0);
 }
 

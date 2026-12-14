@@ -17,15 +17,17 @@ use super::{
 use crate::{
     Error, Result, SendError, SendStatus, Session, Transaction, TransactionSender,
     api::{BridgeRequest, MoveRecipient, MoveRequest},
+    deployments,
     error::{ErrorCode, Reason},
     flows::{BridgeTerms, lighter_owner, records, transfer::FRESH_SECONDS},
-    model::{Bridge, BridgeState, BridgeUnavailable, MoveVenue},
+    model::{Bridge, BridgeFailure, BridgeProvider, BridgeState, BridgeUnavailable, MoveVenue},
     protocol::{
+        cctp,
         checks::details::{self, changed, differs, stale, unsupported},
         relay::{self, Checked, Transactions},
     },
     transport::{Call, ops},
-    types::{Amount, BridgeId, ClientId, HyperliquidNonce, MoveId, SignatureBytes},
+    types::{Amount, BridgeId, ClientId, HyperliquidNonce, MoveId, SignatureBytes, VenueId},
 };
 
 /// A bridge's order is signed or sent only while its deadline is further away than this.
@@ -40,6 +42,10 @@ pub(super) struct BridgePart<'a> {
     pub(super) amount_in: Amount,
     /// The payer's wallet on the origin chain, instead of the origin.
     pub(super) from_wallet: Option<(u64, Address)>,
+    /// What the origin's withdrawal to that wallet cost on top of `amount_in` (Aster's fee).
+    pub(super) origin_fee: Amount,
+    /// The plan's provider.
+    pub(super) provider: BridgeProvider,
     pub(super) poll_interval: Duration,
     pub(super) arrival_timeout: Duration,
 }
@@ -62,6 +68,13 @@ struct Pinned {
     amount_in: Amount,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from_wallet: Option<(u64, Address)>,
+    /// Kept only when it is not Relay, so a part journalled before providers were named still
+    /// matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<BridgeProvider>,
+    /// Kept only when not zero, so a part journalled before still matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_fee: Option<Amount>,
 }
 
 /// The bridge first created for the part, and its order.
@@ -80,6 +93,12 @@ struct Signed {
     authorization: Option<SignatureBytes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     send_asset: Option<SignatureBytes>,
+}
+
+/// A Lighter bridge's L1 signature, kept as soon as given.
+#[derive(Debug, Serialize, Deserialize)]
+struct L1Signed {
+    signature: SignatureBytes,
 }
 
 #[derive(Serialize)]
@@ -119,10 +138,14 @@ pub(super) fn is_dead(state: &BridgeState) -> bool {
 }
 
 /// Prepared and still signable at `now`: its order's deadline more than 30 s away, as the server
-/// sends a `HyperCore` one until then.
+/// sends a `HyperCore` one until then; a burn, which has none of its own, its bridge's.
 pub(super) fn in_time(bridge: &Bridge, now: i64) -> bool {
-    let deadline =
-        bridge.order.data.pointer("/output/deadline").and_then(serde_json::Value::as_i64);
+    let deadline = match bridge.provider {
+        BridgeProvider::Relay => {
+            bridge.order.data.pointer("/output/deadline").and_then(serde_json::Value::as_i64)
+        }
+        _ => i64::try_from(bridge.order.deadline).ok(),
+    };
     bridge.state == BridgeState::Prepared
         && deadline.is_some_and(|deadline| deadline > now + SIGNING_MARGIN_SECONDS)
 }
@@ -137,6 +160,8 @@ pub(super) fn is_lasting(reason: &BridgeUnavailable) -> bool {
             | BridgeUnavailable::Slippage
             | BridgeUnavailable::HyperliquidMode
             | BridgeUnavailable::Disabled
+            | BridgeUnavailable::Slow
+            | BridgeUnavailable::GasShort
     )
 }
 
@@ -159,16 +184,42 @@ fn lasting(error: &Error) -> Option<String> {
     is_lasting(&reason).then(|| reason.as_str().to_owned())
 }
 
+/// What `part`'s order must do, from its own terms: from the payer's wallet, or its Lighter
+/// account, whose owner Lighter shows is the session's; the floor covering the origin's fee.
+async fn terms_of(session: &Session, part: &BridgePart<'_>, lighter: bool) -> Result<BridgeTerms> {
+    let venue_wallet = part.from_wallet.is_some() && part.request.from.venue != MoveVenue::Wallet;
+    if part.origin_fee != Amount::ZERO && !venue_wallet && !lighter {
+        return Err(Error::InvalidRequest(
+            "an origin fee goes with a bridge from Lighter, or from the wallet a venue's withdrawal fills"
+                .into(),
+        ));
+    }
+    let mut terms = BridgeTerms::for_move_after_fee(
+        part.request,
+        part.recipient,
+        part.amount_in,
+        part.origin_fee,
+    )?;
+    if let Some((chain_id, token)) = part.from_wallet {
+        terms = terms.from_wallet(chain_id, token);
+    }
+    if lighter {
+        terms = terms.lighter_account(lighter_account(session).await?);
+    }
+    Ok(terms)
+}
+
 /// Runs the bridge `part`: see the module.
 pub(super) async fn run(
     session: &Session,
     part: &BridgePart<'_>,
     sender: Option<&dyn TransactionSender>,
 ) -> Result<Placed> {
-    let mut terms = BridgeTerms::for_move(part.request, part.recipient, part.amount_in)?;
-    if let Some((chain_id, token)) = part.from_wallet {
-        terms = terms.from_wallet(chain_id, token);
+    if !BridgeProvider::CARRIED.contains(&part.provider) {
+        return Err(unsupported(details::BRIDGE_PROVIDER).into());
     }
+    let lighter = part.request.from.venue == MoveVenue::Lighter && part.from_wallet.is_none();
+    let terms = terms_of(session, part, lighter).await?;
     let journal = session.journal();
     let key =
         |record: &str| session.record_key(&format!("bridge:{}:{}{record}", part.move_id, part.id));
@@ -178,6 +229,9 @@ pub(super) async fn run(
         client_move_id: part.request.client_move_id.clone(),
         amount_in: part.amount_in,
         from_wallet: part.from_wallet,
+        provider: (part.provider != BridgeProvider::Relay).then(|| part.provider.clone()),
+        // From Lighter the fee is always named, 0 included.
+        origin_fee: (part.origin_fee != Amount::ZERO || lighter).then_some(part.origin_fee),
     };
     match records::load::<Pinned>(journal, &key(":request")).await? {
         Some(saved) if saved != pinned => {
@@ -195,7 +249,13 @@ pub(super) async fn run(
     let bridge = if let Some(identity) = &identity {
         session.bridges().get(identity.bridge).await?
     } else {
-        let mut body = BridgeRequest::new(part.id.clone(), part.amount_in);
+        let mut body =
+            BridgeRequest::new(part.id.clone(), part.amount_in).provider(part.provider.clone());
+        body = if lighter {
+            body.lighter_fee(part.origin_fee)
+        } else {
+            body.origin_fee(part.origin_fee)
+        };
         if let Some((chain_id, token)) = part.from_wallet {
             body = body.from_wallet(chain_id, token);
         }
@@ -216,15 +276,52 @@ pub(super) async fn run(
             }
         }
     };
-    let run = Run { session, part, terms: &terms, sender, identity: key(":identity") };
-    let checked = run.check(&bridge).await?;
+    let run = Run {
+        session,
+        part,
+        terms: &terms,
+        sender,
+        identity: key(":identity"),
+        deposit: key(":deposit"),
+    };
+    let order = run.check(&bridge).await?;
+    // A burn's journal comes before its state: a hash journalled but never reported is reported
+    // first.
+    if bridge.provider != BridgeProvider::Relay
+        && let Some(asked) = records::load::<Asked>(journal, &run.deposit).await?
+        && asked
+            .hash
+            .is_some_and(|hash| !bridge.origin_txs.iter().any(|seen| seen.parse() == Ok(hash)))
+    {
+        return run.report(&bridge, &asked).await;
+    }
     if is_final(&bridge.state) {
+        if is_dead(&bridge.state) && !run.free(&bridge).await? {
+            return Ok(Placed::Waiting(MoveWait::Bridge));
+        }
         return Ok(Placed::Bridge(Box::new(bridge)));
     }
-    if terms.from.venue == MoveVenue::Hyperliquid {
-        run.hypercore(bridge, checked, &key(":signatures")).await
-    } else {
-        run.wallet(bridge, checked, &key(":deposit"), &key(":approval")).await
+    match order {
+        Order::Relay(checked) if terms.from.venue == MoveVenue::Hyperliquid => {
+            run.hypercore(bridge, checked, &key(":signatures")).await
+        }
+        Order::Relay(checked) if lighter => run.lighter(bridge, checked, &key(":l1")).await,
+        order => run.wallet(bridge, &order, &key(":deposit"), &key(":approval")).await,
+    }
+}
+
+/// A bridge's order as checked: Relay's, or CCTP's burn.
+enum Order {
+    Relay(Checked),
+    Burn(cctp::Checked),
+}
+
+impl Order {
+    fn id(&self) -> B256 {
+        match self {
+            Self::Relay(checked) => checked.id,
+            Self::Burn(burn) => burn.id,
+        }
     }
 }
 
@@ -234,16 +331,20 @@ struct Run<'a> {
     terms: &'a BridgeTerms,
     sender: Option<&'a dyn TransactionSender>,
     identity: String,
+    /// The deposit's journal: fenced, sent with its hash, or refused unsent.
+    deposit: String,
 }
 
 impl Run<'_> {
     /// The bridge is the part's: its terms, its order (at any time: a final one is read after
     /// its deadline) and the identity first journalled. A dead one frees its budget.
-    async fn check(&self, bridge: &Bridge) -> Result<Checked> {
+    async fn check(&self, bridge: &Bridge) -> Result<Order> {
         let (part, terms) = (self.part, self.terms);
         let ok = bridge.move_id == part.move_id
             && bridge.client_bridge_id == part.id
+            && bridge.provider == part.provider
             && bridge.amount_in == part.amount_in
+            && bridge.origin_fee.unwrap_or(Amount::ZERO) == part.origin_fee
             && same_endpoint(&bridge.from, &terms.from)
             && same_endpoint(&bridge.to, &terms.to)
             && bridge.payer == self.session.address()
@@ -252,32 +353,45 @@ impl Run<'_> {
         if !ok {
             return Err(changed(details::BRIDGE).into());
         }
-        let checked = relay::check_bridge_order(&bridge.order.data, &terms.expectation(), 0)?;
-        if checked.id != bridge.order.id {
+        let (data, expect) = (&bridge.order.data, &terms.expectation());
+        let order = match part.provider {
+            BridgeProvider::Relay => Order::Relay(relay::check_bridge_order(data, expect, 0)?),
+            _ => Order::Burn(cctp::check_burn(data, expect, &part.provider)?),
+        };
+        if order.id() != bridge.order.id {
             return Err(differs(details::ORDER_ID).into());
         }
-        let identity = Identity { bridge: bridge.id, order: checked.id, nonce: bridge.nonce };
+        let identity = Identity { bridge: bridge.id, order: order.id(), nonce: bridge.nonce };
         let journal = self.session.journal();
         match records::load::<Identity>(journal, &self.identity).await? {
             Some(saved) if saved != identity => return Err(changed(details::BRIDGE).into()),
             Some(_) => {}
             None => records::save(journal, &self.identity, &identity, false).await?,
         }
-        if is_dead(&bridge.state) {
+        if is_dead(&bridge.state) && self.free(bridge).await? {
             let name = part.id.as_str();
             budget::amend(self.session, part.request, name, Amend::Release).await?;
         }
-        Ok(checked)
-    }
-
-    async fn read(&self, id: BridgeId) -> Result<Placed> {
-        let bridge = self.session.bridges().get(id).await?;
-        self.check(&bridge).await?;
-        Ok(Placed::Bridge(Box::new(bridge)))
+        Ok(order)
     }
 
     fn now(&self) -> i64 {
         self.session.transport().now().timestamp()
+    }
+
+    /// Whether a dead bridge debited nothing for certain: Relay's by its state; a burn once expired
+    /// unfenced, failed holding no hash while this store journalled none sent, or failed as
+    /// reverted holding only the one hash its one prompt sent.
+    async fn free(&self, bridge: &Bridge) -> Result<bool> {
+        if bridge.provider == BridgeProvider::Relay || bridge.state == BridgeState::Expired {
+            return Ok(true);
+        }
+        let asked = records::load::<Asked>(self.session.journal(), &self.deposit).await?;
+        let held =
+            |hash: B256| matches!(&bridge.origin_txs[..], [only] if only.parse() == Ok(hash));
+        let reverted = bridge.failure == Some(BridgeFailure::Reverted)
+            && asked.and_then(|asked| asked.hash).is_some_and(held);
+        Ok(reverted || bridge.origin_txs.is_empty() && asked.is_none_or(|asked| asked.unsent))
     }
 
     /// A Lighter recipient is still owned by the address the move names.
@@ -337,12 +451,53 @@ impl Run<'_> {
         }
     }
 
+    /// Signs the Lighter transfer the bridge names, rebuilt from the part's own terms and
+    /// journalled once given, then submits it: never signed anew, as it binds the key's nonce.
+    async fn lighter(&self, bridge: Bridge, checked: Checked, key: &str) -> Result<Placed> {
+        let journal = self.session.journal();
+        let signature = if let Some(saved) = records::load::<L1Signed>(journal, key).await? {
+            saved.signature
+        } else {
+            if !in_time(&bridge, self.now()) {
+                return Ok(Placed::Bridge(Box::new(bridge)));
+            }
+            self.owned().await?;
+            let asked = bridge.lighter.as_ref().ok_or(differs(details::LIGHTER_TRANSFER))?;
+            let index = deployments::slots(self.session.escrow_environment()).lighter_key_index;
+            let nonce =
+                asked.nonce.parse::<u64>().map_err(|_| differs(details::LIGHTER_TRANSFER))?;
+            let terms = (index, nonce, self.part.origin_fee.get());
+            let expect = self.terms.expectation();
+            let message = asked.message.as_deref();
+            let verified = relay::lighter_payload(checked, &expect, terms, message)?;
+            let signature = self.session.sign(&verified).await?;
+            records::save(journal, key, &L1Signed { signature }, false).await?;
+            signature
+        };
+        if bridge.state != BridgeState::Prepared {
+            return Ok(Placed::Bridge(Box::new(bridge)));
+        }
+        let body = serde_json::json!({ "l1_signature": signature });
+        let call = Call::new(&ops::SIGN_BRIDGE).segment(bridge.id).json(&body)?;
+        // Once signed, the bridge may still debit: a failure leaves it pending, never refused.
+        match self.session.transport().send::<Bridge>(call, self.session.auth()).await {
+            Ok(signed) => {
+                self.check(&signed).await?;
+                Ok(Placed::Bridge(Box::new(signed)))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "bridge signature not accepted yet");
+                Ok(Placed::Waiting(MoveWait::Bridge))
+            }
+        }
+    }
+
     /// Sends a wallet bridge's `approve` when the allowance is short, fences, then sends its
-    /// deposit through the host and reports it.
+    /// deposit (Relay's, or CCTP's burn) through the host and reports it.
     async fn wallet(
         &self,
         bridge: Bridge,
-        checked: Checked,
+        order: &Order,
         deposit_key: &str,
         approval_key: &str,
     ) -> Result<Placed> {
@@ -373,9 +528,15 @@ impl Run<'_> {
         })?;
         self.owned().await?;
         let amount = self.terms.amount_in.get();
-        let origin = relay::relay_endpoint(&self.terms.from, true)?;
-        let tx = relay::bridge_transactions(checked.id, origin, self.terms.payer, amount)
-            .ok_or(unsupported(details::BRIDGE_ORIGIN))?;
+        let burn = matches!(order, Order::Burn(_));
+        let tx = match order {
+            Order::Relay(checked) => {
+                let origin = relay::relay_endpoint(&self.terms.from, true)?;
+                relay::bridge_transactions(checked.id, origin, self.terms.payer, amount)
+                    .ok_or(unsupported(details::BRIDGE_ORIGIN))?
+            }
+            Order::Burn(burn) => burn.transactions.clone(),
+        };
         let allowance = match self.funds(bridge.id, &tx).await? {
             Ok(allowance) => allowance,
             Err(wait) => return Ok(Placed::Waiting(wait)),
@@ -393,6 +554,11 @@ impl Run<'_> {
             return Ok(Placed::Waiting(wait));
         }
 
+        // A burn's fee was read when its bridge was made: past its signing window it may no longer
+        // cover Circle's forwarding. Unfenced, it is left to expire and the move asks for another.
+        if burn && !in_time(&bridge, self.now()) {
+            return Ok(Placed::Bridge(Box::new(bridge)));
+        }
         // Journalled, then fenced, before the prompt: only the first fence succeeds, and a lost
         // answer or a fence another store holds never prompts again.
         records::save(journal, deposit_key, &Asked::default(), false).await?;
@@ -402,11 +568,23 @@ impl Run<'_> {
         }
         let fenced = Asked { fenced: true, ..Asked::default() };
         records::save(journal, deposit_key, &fenced, true).await?;
-        let transaction = transaction(deposit_id, tx.chain_id, relay::DEPOSITORY, &tx.deposit);
+        if burn && !in_time(&bridge, self.now()) {
+            let asked = Asked { unsent: true, ..fenced };
+            records::save(journal, deposit_key, &asked, true).await?;
+            return self.refused(&bridge, &asked).await;
+        }
+        let transaction = transaction(deposit_id, tx.chain_id, tx.spender, &tx.deposit);
         match sender.send(transaction).await {
             Ok(hash) => {
                 let asked = Asked { hash: Some(hash), ..fenced };
                 records::save(journal, deposit_key, &asked, true).await?;
+                // The sender signs and broadcasts at once: a burn signed past its window cannot
+                // be held back, so it is reported and followed, never replaced by a fresh bridge
+                // that would burn twice. Its fee may fall short of Circle's forwarding: Circle
+                // mints it later, or the bridge ends `stuck`.
+                if burn && !in_time(&bridge, self.now()) {
+                    tracing::warn!(bridge = %bridge.id, %hash, "a burn was signed past its window");
+                }
                 self.report(&bridge, &asked).await
             }
             Err(SendError::NotSent(error)) => {
@@ -449,15 +627,27 @@ impl Run<'_> {
             }
             _ => None,
         };
+        let hashed = asked.hash.is_some() && matches!(reported, Some(Ok(_)));
         if let Some(Err(error)) = reported {
             tracing::warn!(%error, "bridge deposit not reported yet");
             return Ok(Placed::Waiting(MoveWait::Bridge));
         }
-        self.read(bridge.id).await
+        let read = self.session.bridges().get(bridge.id).await?;
+        // A burn that may have debited is never read as debiting nothing: the move waits, its
+        // part counted, and no other bridge is made for it.
+        if read.provider != BridgeProvider::Relay
+            && is_dead(&read.state)
+            && (hashed || !self.free(&read).await?)
+        {
+            return Ok(Placed::Waiting(MoveWait::Bridge));
+        }
+        self.check(&read).await?;
+        Ok(Placed::Bridge(Box::new(read)))
     }
 
-    /// The allowance toward the depository, `None` where the server reads no such chain (BSC);
-    /// a wait while the funds are short of the deposit, or the chain did not answer.
+    /// The allowance toward the provider's pinned contract, `None` where the server reads no such
+    /// chain (a BSC wallet origin); a wait while the funds are short of the deposit, or the
+    /// chain did not answer. Funds a venue's withdrawal brings are never deposited unseen.
     async fn funds(
         &self,
         id: BridgeId,
@@ -467,16 +657,17 @@ impl Run<'_> {
             Ok(funds) => funds,
             Err(error) => {
                 let reason = error.api().and_then(|api| api.reason());
+                let withdrawn = self.part.from_wallet.is_some()
+                    && self.part.request.from.venue != MoveVenue::Wallet;
                 return match reason {
+                    Some(Reason::ChainUnread) if withdrawn => Ok(Err(MoveWait::Withdrawal)),
                     Some(Reason::ChainUnread) => Ok(Ok(None)),
                     Some(Reason::ChainUnavailable) => Ok(Err(MoveWait::Bridge)),
                     _ => Err(error),
                 };
             }
         };
-        if (funds.owner, funds.token, funds.spender)
-            != (self.terms.payer, tx.token, relay::DEPOSITORY)
-        {
+        if (funds.owner, funds.token, funds.spender) != (self.terms.payer, tx.token, tx.spender) {
             return Err(differs(details::BRIDGE_FUNDING).into());
         }
         let age = self.session.transport().now() - funds.observed_at;
@@ -552,6 +743,19 @@ impl Run<'_> {
             None => SendStatus::Unknown,
         }
     }
+}
+
+/// The session's Lighter account index: the one linked to LaMarge, whose owner Lighter says is the
+/// session's address.
+async fn lighter_account(session: &Session) -> Result<u64> {
+    let balances = session.account().balances().await?;
+    let row = super::super::linked(&balances, &VenueId::Lighter, session.address())?;
+    let index = row.venue_wallet.as_deref().and_then(|index| index.parse::<u64>().ok());
+    let index = index.ok_or(changed(details::LINKED_ACCOUNT))?;
+    if lighter_owner(session.transport(), index).await? != Some(session.address()) {
+        return Err(changed(details::LINKED_ACCOUNT).into());
+    }
+    Ok(index)
 }
 
 fn transaction(id: String, chain_id: u64, to: Address, data: &[u8]) -> Transaction {

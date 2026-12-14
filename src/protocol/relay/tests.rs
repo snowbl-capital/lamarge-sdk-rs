@@ -34,6 +34,7 @@ struct Terms {
     amount_in: U256,
     min_out: U256,
     credit: Option<U256>,
+    account: Option<u64>,
 }
 
 impl Terms {
@@ -55,6 +56,7 @@ impl Terms {
             amount_in: units(&request["amount_in"]),
             min_out: credit.unwrap_or(U256::from(1u8)),
             credit,
+            account: request["account"].as_str().map(|index| index.parse().unwrap()),
         }
     }
 
@@ -67,6 +69,7 @@ impl Terms {
             amount_in: self.amount_in,
             min_out: self.min_out,
             credit: self.credit,
+            payer_account: self.account,
         }
     }
 }
@@ -118,7 +121,7 @@ fn every_requested_order_is_accepted() {
         assert_eq!(checked.id, order_id(case), "{name}");
         accepted += 1;
     }
-    assert_eq!(accepted, 7);
+    assert_eq!(accepted, 8);
 }
 
 /// `case`'s order edited by `edit` is refused with `detail`, under `terms` edited by `adjust`.
@@ -375,8 +378,10 @@ fn units_convert_with_pinned_decimals() {
     let mainnet = MoveEndpoint::wallet(1, address!("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"));
     assert_eq!(relay_endpoint(&mainnet, true), Err(unsupported(details::BRIDGE_WALLET)));
     let lighter = MoveEndpoint::account(&VenueId::Lighter);
-    assert_eq!(relay_endpoint(&lighter, true), Err(unsupported(details::BRIDGE_ORIGIN)));
+    assert_eq!(relay_endpoint(&lighter, true), Ok(&LIGHTER));
     assert_eq!(relay_endpoint(&lighter, false), Ok(&LIGHTER));
+    let aster = MoveEndpoint::account(&VenueId::Aster);
+    assert_eq!(relay_endpoint(&aster, true), Err(unsupported(details::BRIDGE_ORIGIN)));
 }
 
 /// `pins.json` is written from the TypeScript SDK's objects (CONTRIBUTING.md).
@@ -387,6 +392,7 @@ fn relay_pins_equal_the_typescript_pins() {
     let address = |value: &Value| value.as_str().unwrap().parse::<Address>().unwrap();
     assert_eq!(address(&relay["depository"]), DEPOSITORY);
     assert_eq!(address(&relay["hyperliquid_depository"]), HYPERLIQUID_DEPOSITORY);
+    assert_eq!(relay["lighter_depository"], LIGHTER_DEPOSITORY);
     assert_eq!(address(&relay["router"]), ROUTER);
     assert_eq!(address(&relay["solver"]), SOLVER);
     assert_eq!(relay["solver_chain_id"], SOLVER_CHAIN_ID);
@@ -456,4 +462,39 @@ fn part_floors_round_up_and_nonces_are_fresh() {
     for refused in [now - 1_800_000, now + 300_000, 0] {
         assert_eq!(nonce(refused), Err(differs(details::NONCE)));
     }
+}
+
+/// A Lighter origin's order refunds on Lighter only to the payer's own account, and the transfer
+/// its payer signs is the one Relay's live deposit step asks for.
+#[test]
+fn a_lighter_origin_refunds_its_payer_and_pays_relays_account() {
+    let case = case("lighter_to_hyperliquid");
+    let terms = Terms::of(&case);
+    let order = &case["order"];
+    assert_eq!(check_bridge_order(order, &terms.expectation(), NOW).unwrap().id, order_id(&case));
+    let mut other = order.clone();
+    other["inputs"][0]["refunds"][0]["recipient"] = json!("4");
+    let refused = check_bridge_order(&other, &terms.expectation(), NOW).unwrap_err();
+    assert_eq!(refused.detail, details::ORDER_REFUND);
+    let unknown = Expectation { payer_account: None, ..terms.expectation() };
+    assert_eq!(check_bridge_order(order, &unknown, NOW).unwrap_err().detail, details::ORDER_REFUND);
+    let step = &case["relay_steps"]["lighter_transfer"];
+    let integer = |name: &str| step[name].as_u64().unwrap();
+    let transfer =
+        bridge_lighter_transfer(order_id(&case), 3, 254, 7, integer("amount"), integer("usdcFee"));
+    assert_eq!(
+        (
+            transfer.to,
+            u64::from(transfer.asset),
+            u64::from(transfer.from_route),
+            u64::from(transfer.to_route)
+        ),
+        (
+            integer("toAccountIndex"),
+            integer("assetIndex"),
+            integer("fromRouteType"),
+            integer("toRouteType")
+        )
+    );
+    assert_eq!(hex::encode_prefixed(transfer.memo), step["memo"].as_str().unwrap());
 }

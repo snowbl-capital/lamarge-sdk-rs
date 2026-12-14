@@ -75,6 +75,39 @@ fn a_funding_plan_lists_the_permit_first_then_the_withdrawal_and_the_payment() {
     assert!(plan_check(&gmx, &PlanTerms { from: VenueId::Gmx, ..terms }).is_ok());
 }
 
+/// `gmx.test.ts` "paid from the GMX Account alone, a plan withdraws all of it until its
+/// transferOut is recorded, then nothing".
+#[test]
+fn a_plan_paid_from_the_gmx_account_alone_withdraws_all_of_it_once() {
+    let whole = PlanTerms { from: VenueId::Gmx, whole: true, ..fixtures::plan_terms() };
+    let plan = |withdrawn: &str| {
+        let out = withdrawn != "0";
+        json!({
+            "observed_at": testing::time(-1), "venue": "gmx", "owner": OWNER, "amount": "10000000",
+            "deposit": "10000000", "withdrawal_amount": withdrawn,
+            "withdrawal_to": if out { json!("signer") } else { Value::Null },
+            "payment_setup": "done", "signed_at_once": false,
+            "requests": if out {
+                json!([{"kind": "transfer_out", "signer": OWNER, "chain_id": 42161},
+                    {"kind": "pay_take", "signer": OWNER, "chain_id": 42161}])
+            } else {
+                json!([{"kind": "pay_take", "signer": OWNER, "chain_id": 42161}])
+            },
+        })
+    };
+    let recorded = PlanTerms { transferred_out: true, ..whole.clone() };
+    assert!(plan_check(&plan("10000000"), &whole).is_ok());
+    assert!(plan_check(&plan("0"), &recorded).is_ok());
+    // The wallet, the account's free margin, would pay what it does not withdraw; withdrawn
+    // once, never again.
+    for (withdrawn, terms) in [("0", &whole), ("9999999", &whole), ("10000000", &recorded)] {
+        let refused = plan_check(&plan(withdrawn), terms).unwrap_err();
+        assert_eq!(refused.detail, details::FUNDING_PLAN, "{withdrawn}");
+    }
+    let wallet = PlanTerms { wallet_funding: true, ..recorded };
+    assert_eq!(plan_check(&plan("0"), &wallet).unwrap_err().detail, details::FUNDING_PLAN);
+}
+
 #[test]
 fn a_funding_plan_is_the_transfers_fresh_and_withdraws_only_to_the_signer() {
     let terms = fixtures::plan_terms();

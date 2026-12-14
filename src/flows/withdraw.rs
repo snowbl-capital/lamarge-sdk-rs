@@ -15,9 +15,10 @@ use crate::{
     protocol::{
         aster,
         checks::{
-            details::{self, changed, unsupported},
+            details::{self, changed, differs, unsupported},
             withdrawal::{
-                check_aster_margin_withdrawal, check_margin_withdrawal, check_send, signed_at,
+                aster_withdrawal_fee, check_aster_margin_withdrawal, check_margin_withdrawal,
+                check_send, signed_at,
             },
         },
         deliveries::aster_withdrawal_envelope,
@@ -60,13 +61,23 @@ pub struct WithdrawalRequest {
     dex: Option<Dex>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chain_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_fee: Option<Amount>,
 }
 
 impl WithdrawalRequest {
     /// A withdrawal named `id` of `amount` (in `venue`'s base units) to `to`. The same id
     /// finds this withdrawal again, never a second one.
     pub fn new(id: ClientId, venue: VenueId, amount: Amount, to: WithdrawTo) -> Self {
-        Self { id, venue, amount, to, move_id: None, dex: None, chain_id: None }
+        Self { id, venue, amount, to, move_id: None, dex: None, chain_id: None, max_fee: None }
+    }
+
+    /// The most Aster's fee on top of `amount` may be, in USDT base units: a withdrawal
+    /// prepared with a higher one is never signed. Refused on any other withdrawal.
+    #[must_use]
+    pub fn max_fee(mut self, fee: Amount) -> Self {
+        self.max_fee = Some(fee);
+        self
     }
 
     /// Sends an Aster withdrawal to the signer on `chain_id` instead of BSC: 42161 Arbitrum or
@@ -109,6 +120,8 @@ struct Context {
     dex: Option<Dex>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chain_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_fee: Option<Amount>,
 }
 
 /// A withdrawal's signature, saved before it is first submitted (`{ns}withdrawal:{id}`), then its
@@ -214,6 +227,16 @@ impl Session {
     }
 }
 
+/// The amount and fee cap of withdrawal `id` as journalled once signed, if it was.
+pub(super) async fn journalled(
+    session: &Session,
+    id: &ClientId,
+) -> Result<Option<(Amount, Option<Amount>)>> {
+    let key = session.record_key(&format!("withdrawal:{id}"));
+    let record = records::load::<WithdrawalRecord>(session.journal(), &key).await?;
+    Ok(record.map(|record| (record.context.amount, record.context.max_fee)))
+}
+
 /// The API's name of `to`, and the send's recipient.
 fn target(to: WithdrawTo) -> (&'static str, Option<Address>) {
     match to {
@@ -254,6 +277,11 @@ fn validate(session: &Session, request: &WithdrawalRequest) -> Result<()> {
     if request.amount == Amount::ZERO {
         return Err(Error::InvalidRequest("amount must be positive".into()));
     }
+    if request.max_fee.is_some() && !aster_withdrawal(request) {
+        return Err(Error::InvalidRequest(
+            "a fee cap goes only with an Aster withdrawal to the signer".into(),
+        ));
+    }
     if let Some(chain_id) = request.chain_id {
         if !aster_withdrawal(request) {
             return Err(Error::InvalidRequest(
@@ -291,6 +319,7 @@ async fn run(session: &Session, request: &WithdrawalRequest) -> Result<Withdrawa
         move_id: request.move_id,
         dex: request.dex.clone(),
         chain_id: request.chain_id,
+        max_fee: request.max_fee,
     };
     let stored = records::load::<WithdrawalRecord>(journal, &key).await?;
     if let Some(record) = &stored {
@@ -379,7 +408,13 @@ fn check(
             check_margin_withdrawal(typed, venue, signer, destination, amount, at, dex)
         }
     };
-    Ok(checked?)
+    let checked = checked?;
+    if let Some(max) = request.max_fee
+        && aster_withdrawal_fee(typed)? > max
+    {
+        return Err(differs(details::FEE).into());
+    }
+    Ok(checked)
 }
 
 /// Relays the saved signature and records the outcome: the result, or the venue's refusal.

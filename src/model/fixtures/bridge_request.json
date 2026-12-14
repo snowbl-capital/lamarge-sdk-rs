@@ -4,5 +4,7 @@
   "from_wallet": {
     "chain_id": 137,
     "token": "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb"
-  }
+  },
+  "provider": "relay",
+  "origin_fee": "0"
 }

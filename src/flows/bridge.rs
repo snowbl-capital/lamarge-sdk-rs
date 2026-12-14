@@ -11,10 +11,11 @@ use crate::{
     Error, Result, Session,
     api::{MoveRecipient, MoveRequest},
     error::{ApiError, Reason},
-    model::{Bridge, BridgeFunding, MoveEndpoint},
+    model::{Bridge, BridgeFunding, BridgeProvider, MoveEndpoint},
     protocol::{
-        checks::details::{self, changed, differs},
-        relay::{self, Checked, Expectation, Recipient},
+        cctp,
+        checks::details::{self, changed, differs, unsupported},
+        relay::{self, Checked, Expectation, Recipient, Transactions},
     },
     transport::{Call, ops},
     types::{Amount, SignatureBytes},
@@ -32,6 +33,9 @@ pub struct BridgeTerms {
     pub(super) min_out: Amount,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account_credit: Option<Amount>,
+    /// A Lighter origin's account index, the payer's, as Lighter shows it owned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) payer_account: Option<u64>,
 }
 
 impl BridgeTerms {
@@ -44,6 +48,18 @@ impl BridgeTerms {
         recipient: MoveRecipient,
         amount_in: Amount,
     ) -> Result<Self> {
+        Self::for_move_after_fee(request, recipient, amount_in, Amount::ZERO)
+    }
+
+    /// [`Self::for_move`] of a bridge from the payer's wallet that a venue's withdrawal filled
+    /// at `origin_fee` on top of `amount_in` (Aster's fee), in the origin token's base units: the
+    /// floor is the share of both, what the part took from the origin.
+    pub fn for_move_after_fee(
+        request: &MoveRequest,
+        recipient: MoveRecipient,
+        amount_in: Amount,
+        origin_fee: Amount,
+    ) -> Result<Self> {
         if recipient.wire() != request.recipient {
             return Err(Error::InvalidRequest("recipient is not the move's".into()));
         }
@@ -51,9 +67,9 @@ impl BridgeTerms {
         if amount_in.get().is_zero() {
             return Err(invalid());
         }
-        let floor =
-            relay::part_floor(amount_in.get(), request.min_out.get(), request.amount_in.get())
-                .ok_or_else(invalid)?;
+        let part = amount_in.get().checked_add(origin_fee.get()).ok_or_else(invalid)?;
+        let floor = relay::part_floor(part, request.min_out.get(), request.amount_in.get())
+            .ok_or_else(invalid)?;
         let to = request.to.clone();
         let credit = relay::is_call_venue(&to.venue)
             .then(|| Amount::new(floor.max(relay::account_minimum(&to.venue))));
@@ -65,7 +81,15 @@ impl BridgeTerms {
             amount_in,
             min_out: Amount::new(floor),
             account_credit: credit,
+            payer_account: None,
         })
+    }
+
+    /// From the payer's Lighter account `index`, which the caller checked on Lighter is its own.
+    #[must_use]
+    pub fn lighter_account(mut self, index: u64) -> Self {
+        self.payer_account = Some(index);
+        self
     }
 
     /// From the payer's `token` wallet on `chain_id` instead of the move's origin.
@@ -87,6 +111,7 @@ impl BridgeTerms {
             amount_in: self.amount_in.get(),
             min_out: self.min_out.get(),
             credit: self.account_credit.map(Amount::get),
+            payer_account: self.payer_account,
         }
     }
 }
@@ -109,10 +134,10 @@ pub struct WalletDeposit {
     pub chain_id: u64,
     /// The token deposited.
     pub token: Address,
-    /// To send first, for exactly `amount_in`: the allowance toward the depository is below it,
-    /// or unknown.
+    /// To send first, for exactly `amount_in`: the allowance toward the provider's pinned contract
+    /// (Relay's depository, CCTP's `TokenMessengerV2`) is below it, or unknown.
     pub approve: Option<ContractCall>,
-    /// The deposit.
+    /// The deposit: Relay's, or CCTP's burn.
     pub deposit: ContractCall,
     /// The payer's funds as the server read them; `None` when it cannot read the origin chain
     /// (BSC): the balance is then unchecked.
@@ -167,14 +192,17 @@ impl Session {
         .await
     }
 
-    /// A wallet-origin bridge's transactions, after its order is checked against `terms` and
-    /// the payer's funds are read ([`Bridges::funding`](crate::api::Bridges::funding), for the
-    /// payer, the origin token and Relay's pinned depository): the `approve` only when the
-    /// allowance is below `amount_in`, then the deposit. Where the server has no reader for the
+    /// A wallet-origin bridge's transactions, after its order (Relay's, or CCTP's burn) is
+    /// checked against `terms` and the payer's funds are read
+    /// ([`Bridges::funding`](crate::api::Bridges::funding), for the payer, the origin token and the
+    /// provider's pinned contract): the `approve` only when the allowance is below `amount_in`,
+    /// then the deposit. Where the server has no reader for the
     /// origin chain (BSC, `chain_unread`), the `approve` always comes and the balance is unchecked;
     /// any other failure of the read is returned, to retry later. Send them yourself, fencing first with
     /// [`Bridges::fence`](crate::api::Bridges::fence) and reporting each broadcast hash. The
-    /// caller keeps the move's budget as for [`sign_bridge`](Self::sign_bridge).
+    /// caller keeps the move's budget as for [`sign_bridge`](Self::sign_bridge). A CCTP burn is
+    /// handed out only within its signing window; one signed later still lands: report it, as it
+    /// is followed, its fee possibly short of Circle's forwarding (then `stuck`).
     ///
     /// # Errors
     ///
@@ -186,11 +214,15 @@ impl Session {
         bridge: &Bridge,
         terms: &BridgeTerms,
     ) -> Result<WalletDeposit> {
-        let checked = check(self, bridge, terms).await?;
-        let origin = relay::relay_endpoint(&terms.from, true)?;
-        let deposit =
-            relay::bridge_transactions(checked.id, origin, terms.payer, terms.amount_in.get())
-                .ok_or(details::unsupported(details::BRIDGE_ORIGIN))?;
+        let deposit = match bridge.provider {
+            BridgeProvider::Relay => {
+                let checked = check(self, bridge, terms).await?;
+                let origin = relay::relay_endpoint(&terms.from, true)?;
+                relay::bridge_transactions(checked.id, origin, terms.payer, terms.amount_in.get())
+                    .ok_or(unsupported(details::BRIDGE_ORIGIN))?
+            }
+            _ => check_burn(bridge, terms, self.transport().now().timestamp())?,
+        };
         let funding = match self.bridges().funding(bridge.id).await {
             Ok(funds) => Some(funds),
             Err(error) if error.api().and_then(ApiError::reason) == Some(&Reason::ChainUnread) => {
@@ -200,7 +232,7 @@ impl Session {
         };
         if let Some(funds) = &funding {
             if (funds.owner, funds.token, funds.spender)
-                != (terms.payer, deposit.token, relay::DEPOSITORY)
+                != (terms.payer, deposit.token, deposit.spender)
             {
                 return Err(differs(details::BRIDGE_FUNDING).into());
             }
@@ -213,15 +245,32 @@ impl Session {
             chain_id: deposit.chain_id,
             token: deposit.token,
             approve: short.then(|| ContractCall { to: deposit.token, data: deposit.approve }),
-            deposit: ContractCall { to: relay::DEPOSITORY, data: deposit.deposit },
+            deposit: ContractCall { to: deposit.spender, data: deposit.deposit },
             funding,
         })
     }
 }
 
-/// The bridge's order, checked against `terms` and its own id; a Lighter recipient's owner read
-/// on Lighter's API.
+/// A CCTP bridge's burn, checked against `terms` and its own id, while its signing window is open:
+/// its fee was read when the bridge was made, and a burn signed later may not cover Circle's
+/// forwarding. Past it, ask for a new bridge.
+fn check_burn(bridge: &Bridge, terms: &BridgeTerms, now: i64) -> Result<Transactions> {
+    if i64::try_from(bridge.order.deadline).is_ok_and(|deadline| deadline <= now + 30) {
+        return Err(details::stale(details::BRIDGE_DEADLINE).into());
+    }
+    let checked = cctp::check_burn(&bridge.order.data, &terms.expectation(), &bridge.provider)?;
+    if checked.id != bridge.order.id {
+        return Err(differs(details::ORDER_ID).into());
+    }
+    Ok(checked.transactions)
+}
+
+/// Relay's order, checked against `terms` and its own id; a Lighter recipient's owner read on
+/// Lighter's API. Another provider's bridge is never signed here.
 async fn check(session: &Session, bridge: &Bridge, terms: &BridgeTerms) -> Result<Checked> {
+    if bridge.provider != BridgeProvider::Relay {
+        return Err(unsupported(details::BRIDGE_PROVIDER).into());
+    }
     let now = session.transport().now().timestamp();
     let checked = relay::check_bridge_order(&bridge.order.data, &terms.expectation(), now)?;
     if checked.id != bridge.order.id {

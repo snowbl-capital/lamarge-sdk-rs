@@ -23,7 +23,7 @@ use crate::{
     error::{ApiError, ErrorCode, Reason},
     model::{
         self, Balance, Destination, Fill, FillState, Funding, FundingPlan, FundingRequestKind,
-        MakerLeg, PaymentLeg, PaymentSetup, StepStatus, TakePreparation, TransferIntent,
+        MakerLeg, PaymentLeg, PaymentSetup, StepStatus, TakePreparation, TransferIntent, Withdraw,
         Withdrawal, WithdrawalState,
     },
     protocol::{
@@ -71,6 +71,10 @@ pub struct TransferRequest {
     /// A route's continuation: the first transfer it goes on from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) previous: Option<TransferId>,
+    /// A route's continuation of a delivery kept in escrow: it pays from the available balance
+    /// there, never from the GMX Account.
+    #[serde(skip)]
+    pub(super) kept: bool,
 }
 
 /// Where a route's first transfer goes on to (`then`), in the route's terms.
@@ -112,7 +116,16 @@ impl TransferRequest {
             conversion: None,
             then: None,
             previous: None,
+            kept: false,
         }
+    }
+
+    /// A route's continuation from a GMX stopover, `withdraw: whole`: its take pays from the GMX
+    /// Account the first take delivered into, never from the wallet, the account's free margin.
+    /// A direct transfer from GMX moves that wallet margin: it sends nothing.
+    pub(super) fn withdraw(&self) -> Option<Withdraw> {
+        let stopover = self.previous.is_some() && !self.kept && !self.terms.wallet_funding();
+        (self.terms.from == VenueId::Gmx && stopover).then_some(Withdraw::Whole)
     }
 
     /// Funds a wallet-funded transfer from Polymarket by converting native USDC first: the
@@ -191,6 +204,14 @@ pub enum PendingReason {
     /// The sender sent nothing for GMX's `transferOut` (the owner declined, a signature timed
     /// out, gas was missing): running again asks again.
     TransferOutNotSent,
+    /// Arbitrum never knew the `transferOut` sent for it, nor a replacement of it
+    /// (`intent.transfer_out`): dropped or replaced, it is never sent again by itself. If the
+    /// wallet replaced it, report the replacement with [`Transfers::report_transfer_out`]; if the
+    /// wallet shows it dropped, the GMX Account still holds the funds: delete the journal's
+    /// `transfer_out:{id}` record and run again, which sends another.
+    ///
+    /// [`Transfers::report_transfer_out`]: crate::api::Transfers::report_transfer_out
+    TransferOutUnknown,
 }
 
 impl Session {
@@ -310,6 +331,8 @@ struct TransferInput<'a> {
     then: Option<&'a Continues>,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_transfer_id: Option<TransferId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    withdraw: Option<Withdraw>,
 }
 
 /// `WalletConversionInput`: a replacement names the conversion it reuses.
@@ -491,6 +514,7 @@ async fn post(
         }),
         then: request.then.as_ref(),
         previous_transfer_id: request.previous,
+        withdraw: request.withdraw(),
     };
     let call = Call::new(&ops::POST_TRANSFER).json(&body)?;
     let intent: TransferIntent = session.transport().send(call, session.auth()).await?;
@@ -504,6 +528,42 @@ async fn post(
     let latest = TransferPointer { intent: intent.id };
     records::save(session.journal(), pointer, &latest, true).await?;
     Ok(intent)
+}
+
+/// The transfer a client id `retry:<id>` or `renew:<id>` follows, in the hyphenated form the SDKs
+/// write and LaMarge reads: the one it replaced, or succeeded once that one was dismissed.
+fn followed(client_id: &ClientId) -> Option<TransferId> {
+    let id = client_id.as_str();
+    let id = id.strip_prefix("retry:").or_else(|| id.strip_prefix("renew:"))?;
+    // Of the forms a UUID parses from, only the hyphenated one is 36 characters long.
+    id.parse().ok().filter(|_| id.len() == 36)
+}
+
+/// The continuation whose recorded `transferOut` brought to the wallet the funds `intent`, a
+/// whole continuation of a route from GMX, pays from: itself, or the one its replacements and
+/// successors follow back to in the same route, as LaMarge counts them, unless those funds were
+/// left in the wallet. `None` when there is none.
+pub(super) async fn funding_source(
+    session: &Session,
+    intent: &TransferIntent,
+) -> Result<Option<TransferIntent>> {
+    let mut current = intent.clone();
+    // Replacements chain one by one; the bound only stops a loop.
+    for _ in 0..16 {
+        if current.withdraw != Some(Withdraw::Whole)
+            || current.previous_transfer_id != intent.previous_transfer_id
+        {
+            break;
+        }
+        if current.transfer_out_hash.is_some() {
+            return Ok(current.left_in_wallet.is_none().then_some(current));
+        }
+        let Some(id) = followed(&current.client_transfer_id) else {
+            break;
+        };
+        current = read(session, id, false).await?;
+    }
+    Ok(None)
 }
 
 /// Transfer `id`, with its funding plan when `plan`.
@@ -592,7 +652,7 @@ impl Run<'_> {
         if self.intent.conversion.is_some() && self.intent.take_id.is_none() {
             self.convert().await?;
         }
-        let funded = self.marked(&funded(self.intent.id)).await?;
+        let funded = self.marked(&funded(self.intent.id)).await? || self.funded_before().await?;
         if let Some(fills) = self.recover_take().await? {
             return Ok(fills);
         }
@@ -644,9 +704,19 @@ impl Run<'_> {
         if self.wallet_funding() && self.intent.withdrawal.is_none() {
             covers(funds.as_ref(), self.intent.amount_in)?;
         }
+        // A `transferOut` an earlier run sent is recorded before the plan is read: once mined,
+        // the GMX Account no longer holds what the whole plan asks.
+        if self.record_out().await? {
+            self.moved_out = true;
+            self.read_intent(true).await?;
+        }
         // The plan reads the escrow chain when answered; a balances read may predate a payment
         // that spent it.
-        let plan = if self.intent.withdrawal.is_none() { self.fund().await? } else { None };
+        let plan = if self.intent.withdrawal.is_none() && !self.moved_out {
+            self.fund().await?
+        } else {
+            None
+        };
         let withdrawal = plan.as_ref().map_or(Amount::ZERO, |plan| plan.withdrawal_amount);
         let mut reread = false;
         if withdrawal != Amount::ZERO {
@@ -691,6 +761,9 @@ impl Run<'_> {
                 return Err(Halt::Pending(PendingReason::ArrivalUnconfirmed));
             }
             tokio::time::sleep(self.request.poll_interval).await;
+            if self.moved_out {
+                self.record_out().await?;
+            }
             self.read_intent(true).await?;
             funds = self.read_funds().await?;
             if let Some(fills) = self.recover_take().await? {
@@ -755,6 +828,7 @@ impl Run<'_> {
             }
             self.transfer_out(amount).await?;
             self.moved_out = true;
+            self.record_out().await?;
             return Ok(None);
         }
         let withdrawal = self.withdraw_alone(amount, &record).await?;
@@ -816,6 +890,56 @@ impl Run<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// Paid whole from a GMX stopover, its journalled `transferOut` is recorded: the plan then
+    /// withdraws nothing more. Whether one is journalled: not final yet, it is reported again
+    /// while waiting, and never sent again; reverted, it moved nothing and is forgotten.
+    /// Dropped or replaced (`unknown_transaction`), it waits for the sender's decision, shown on
+    /// the transfer, and is never sent again by itself.
+    async fn record_out(&mut self) -> Step<bool> {
+        if self.intent.withdraw != Some(Withdraw::Whole) || self.intent.transfer_out_hash.is_some()
+        {
+            return Ok(false);
+        }
+        let journal = self.session.journal();
+        let key = self.key(&transfer_out_key(self.intent.id));
+        let sent = records::load::<TransferOut>(journal, &key).await?;
+        let Some(hash) = sent.and_then(|sent| sent.hash) else {
+            return Ok(false);
+        };
+        let Err(error) = self.session.transfers().report_transfer_out(self.intent.id, hash).await
+        else {
+            return Ok(true);
+        };
+        match error.api().and_then(ApiError::reason) {
+            Some(Reason::FundsArriving) => Ok(true),
+            Some(Reason::Reverted) => {
+                // Forgotten only while the journal still holds the hash reported, never one
+                // another run sent meanwhile.
+                let _turn = journal.lock(&key).await;
+                let held = records::load::<TransferOut>(journal, &key).await?;
+                if held.is_some_and(|held| held.hash == Some(hash)) {
+                    records::delete(journal, &key, true).await?;
+                }
+                Ok(false)
+            }
+            Some(Reason::UnknownTransaction) => {
+                self.read_intent(false).await?;
+                Err(Halt::Pending(PendingReason::TransferOutUnknown))
+            }
+            _ => Err(error.into()),
+        }
+    }
+
+    /// A stopover's replacement or successor (`retry:<id>`, `renew:<id>`) pays from what an
+    /// earlier one's recorded `transferOut` brought, its marker lost or not.
+    async fn funded_before(&self) -> Result<bool> {
+        if self.intent.withdraw != Some(Withdraw::Whole) || self.intent.transfer_out_hash.is_some()
+        {
+            return Ok(false);
+        }
+        Ok(funding_source(self.session, &self.intent).await?.is_some())
     }
 
     /// The transfer's funds are there: its `transferOut`, sent, counts as moved from now on.
@@ -1182,6 +1306,8 @@ impl Run<'_> {
             payer: self.payer(),
             amount_in: intent.amount_in,
             wallet_funding: self.wallet_funding(),
+            whole: intent.withdraw == Some(Withdraw::Whole),
+            transferred_out: intent.transfer_out_hash.is_some(),
         };
         let environment = self.session.escrow_environment();
         let plan =

@@ -388,6 +388,22 @@ pub fn check_bridge_order(
     relay::check_bridge_order(order, &expect.expectation(), now).map(|checked| checked.id)
 }
 
+/// Checks a CCTP bridge's `order.data` (the burn's terms and transactions) against `expect` for
+/// `provider` (`cctp_fast` or `cctp_standard`) and returns the burn's id (the keccak256 of its call)
+/// and the transactions to send: the `approve` of Circle's `TokenMessengerV2`, needed only when the
+/// allowance is short, then the burn. The burn leaves the payer's USDC on the origin chain for
+/// exactly `amount_in`, its fee leaving at least the part's floor; into `HyperCore` it mints to
+/// Circle's forwarder, the only caller, for the move's recipient; to a wallet it mints to the
+/// recipient, never to one of Circle's contracts.
+pub fn check_cctp_burn(
+    data: &Value,
+    expect: &BridgeTerms,
+    provider: &crate::model::BridgeProvider,
+) -> Result<(B256, relay::Transactions), VerificationError> {
+    super::cctp::check_burn(data, &expect.expectation(), provider)
+        .map(|checked| (checked.id, checked.transactions))
+}
+
 /// The `HyperCore` `SendAsset` of `amount` (6 decimals) to Relay's depository, nonce `nonce`, in
 /// Hyperliquid's signing domain. It leaves from the bridge's `source_dex`: the payer's perps
 /// (`""`) or, for a unified account, `"spot"`; anything else, or none, is refused (`Differs`,

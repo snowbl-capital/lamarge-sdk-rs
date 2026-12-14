@@ -1,5 +1,6 @@
 //! Transfer reads, route quotes and cancellation.
 
+use alloy_primitives::B256;
 use futures_core::Stream;
 
 use super::{
@@ -127,6 +128,21 @@ impl Transfers<'_> {
     /// succeed; refused with a take or a withdrawal in flight.
     pub async fn cancel(&self, id: TransferId) -> Result<()> {
         self.inner.send(Call::new(&ops::CANCEL_TRANSFER).segment(id), self.auth).await
+    }
+
+    /// Records the payer's own GMX `transferOut` of a transfer with
+    /// [`Withdraw::Whole`](crate::model::Withdraw::Whole) once its receipt is final: its plan
+    /// then withdraws nothing more. Not final yet, `STATE_CONFLICT` with
+    /// [`Reason::FundsArriving`](crate::error::Reason::FundsArriving); a repeat answers the
+    /// transfer.
+    pub async fn report_transfer_out(
+        &self,
+        id: TransferId,
+        tx_hash: B256,
+    ) -> Result<TransferIntent> {
+        let body = serde_json::json!({ "tx_hash": tx_hash });
+        let call = Call::new(&ops::REPORT_TRANSFER_OUT).segment(id).json(&body)?;
+        self.inner.send(call, self.auth).await
     }
 }
 

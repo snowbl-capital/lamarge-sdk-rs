@@ -27,12 +27,19 @@ pub struct PlanTerms {
     pub amount_in: Amount,
     /// Paid from the escrow-chain wallet: nothing may leave the venue for it.
     pub wallet_funding: bool,
+    /// Paid from the GMX Account alone (`withdraw: whole`): the plan withdraws all of
+    /// `amount_in` until the payer's `transferOut` is recorded, then nothing. The wallet there,
+    /// the account's free margin, never pays.
+    pub whole: bool,
+    /// The transfer's `transfer_out_hash` is recorded.
+    pub transferred_out: bool,
 }
 
 /// Checks a transfer's funding plan (`TransferIntent.funding_plan`, `None` when the server could
 /// not plan: its `funding_plan_error` says why) at `now`: what the transfer will ask the payer to
 /// sign is at most a permit, a margin withdrawal and the payment, in that order, on `from`'s
-/// chain, for `terms`' amount, observed within two minutes.
+/// chain, for `terms`' amount, observed within two minutes; with [`PlanTerms::whole`], a
+/// withdrawal of all of it, or none once its `transferOut` is recorded.
 pub fn check_funding_plan<'a>(
     plan: Option<&'a FundingPlan>,
     terms: &PlanTerms,
@@ -55,6 +62,10 @@ pub fn check_funding_plan<'a>(
     let withdraws = !withdrawal.is_zero();
     if terms.wallet_funding && (withdraws || plan.withdrawal_to.is_some()) {
         return Err(differs(details::FUNDING_WITHDRAWAL));
+    }
+    let whole = if terms.transferred_out { U256::ZERO } else { amount };
+    if terms.whole && (terms.from != VenueId::Gmx || terms.wallet_funding || withdrawal != whole) {
+        return Err(changed(details::FUNDING_PLAN));
     }
     let age = now - plan.observed_at;
     if age < -Duration::seconds(5) || age >= Duration::seconds(120) {

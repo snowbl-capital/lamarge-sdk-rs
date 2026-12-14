@@ -9,6 +9,7 @@
 //! [`Verified::typed_data`] or [`Verified::message`] gives.
 
 pub(crate) mod aster;
+pub(crate) mod cctp;
 pub(crate) mod checks;
 pub(crate) mod deliveries;
 pub(crate) mod eip712;
@@ -29,6 +30,10 @@ pub use self::{
     aster::{
         CHAIN_ID as ASTER_CHAIN_ID, TRANSFER_CHAIN_ID as ASTER_TRANSFER_CHAIN_ID,
         Transfer as AsterTransfer, client_id as aster_client_id,
+    },
+    cctp::{
+        CCTP, CCTP_DOMAINS, CCTP_PROVIDERS, CctpBurn, CctpDomain, CctpPins, SPOT_DEX,
+        cctp_burn_data, cctp_hook_data,
     },
     checks::{
         LighterOwners,

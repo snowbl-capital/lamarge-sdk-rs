@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::Moves;
 use crate::{
     Result,
-    model::{Move, MoveEndpoint, MoveQuote},
+    model::{BridgeProvider, Move, MoveEndpoint, MoveMode, MoveQuote},
     transport::{Call, ops},
     types::{Amount, Bps, ClientId, MoveId},
 };
@@ -49,6 +49,7 @@ pub struct MoveQuery {
     recipient: MoveRecipient,
     payer: Option<Address>,
     max_fee_bps: Option<Bps>,
+    mode: MoveMode,
 }
 
 impl MoveQuery {
@@ -61,7 +62,16 @@ impl MoveQuery {
         min_out: Amount,
         recipient: MoveRecipient,
     ) -> Self {
-        Self { from, to, amount_in, min_out, recipient, payer: None, max_fee_bps: None }
+        Self {
+            from,
+            to,
+            amount_in,
+            min_out,
+            recipient,
+            payer: None,
+            max_fee_bps: None,
+            mode: MoveMode::Fast,
+        }
     }
 
     /// The paying address; the server's default is the master address.
@@ -75,6 +85,15 @@ impl MoveQuery {
     #[must_use]
     pub fn max_fee_bps(mut self, bps: Bps) -> Self {
         self.max_fee_bps = Some(bps);
+        self
+    }
+
+    /// How the plan ranks LaMarge's makers and bridges: [`MoveMode::Fast`] unless set, the mode
+    /// [`Session::move_funds`](crate::Session::move_funds) plans with by default, so a preview
+    /// shows the plan a run executes.
+    #[must_use]
+    pub fn mode(mut self, mode: MoveMode) -> Self {
+        self.mode = mode;
         self
     }
 }
@@ -136,7 +155,9 @@ struct CloseBody<'a> {
 
 impl Moves<'_> {
     /// What LaMarge's makers fill now and what a bridge would carry of the rest, at the floor
-    /// rate `min_out / amount_in`; reserves nothing.
+    /// rate `min_out / amount_in`, against one bridge of the whole amount: under the query's
+    /// mode, the plan that delivers the most, through the bridge providers and from the venue
+    /// origins this crate carries out only. Reserves nothing.
     pub async fn quote(&self, query: &MoveQuery) -> Result<MoveQuote> {
         let mut call = Call::new(&ops::QUOTE_MOVE);
         for (venue, chain, token, endpoint) in [
@@ -161,6 +182,10 @@ impl Moves<'_> {
         if let Some(bps) = query.max_fee_bps {
             call = call.query("max_fee_bps", bps.get());
         }
+        call = call.query("mode", &query.mode);
+        let carried = BridgeProvider::CARRIED.iter().map(BridgeProvider::as_str);
+        let carried: Vec<&str> = carried.chain(BridgeProvider::ORIGINS).collect();
+        call = call.query("providers", carried.join(","));
         self.inner.send(call, self.auth).await
     }
 

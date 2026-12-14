@@ -34,6 +34,17 @@
       "max_parts": 8,
       "max_fee_bps": 5,
       "from_dex": "xyz",
+      "withdraw": "whole",
+      "transfer_out_hash": null,
+      "transfer_out": {
+        "hash": "0xc1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "state": "unconfirmed",
+        "reported_at": "2026-11-14T09:30:05Z",
+        "replaced_by": null,
+        "unknown_since": null
+      },
+      "cancel_reason": null,
+      "left_in_wallet": null,
       "payer": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
       "recipient": "0x7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
       "from_chain_id": 999,

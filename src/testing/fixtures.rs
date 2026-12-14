@@ -491,6 +491,8 @@ pub(crate) fn plan_terms() -> PlanTerms {
         payer: OWNER,
         amount_in: Amount::from(10_000_000u64),
         wallet_funding: false,
+        whole: false,
+        transferred_out: false,
     }
 }
 

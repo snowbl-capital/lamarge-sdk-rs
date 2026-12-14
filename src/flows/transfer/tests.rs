@@ -33,6 +33,8 @@ use crate::{
 /// The transfer, and the one replacing it.
 const T1: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a10";
 const T2: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a11";
+/// The first transfer of a route through GMX, which a `whole` transfer continues.
+const VIA_GMX: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a0f";
 const WITHDRAWAL_ID: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a20";
 /// A wallet delivery's swap id: fee-tagged for a wallet, no fee.
 const WALLET_SWAP: &str = "0x1b4c4374729e00000000000000000000cccccccccccccccccccccccccccccccc";
@@ -89,6 +91,15 @@ struct Options {
     faults: Vec<(&'static str, Fault)>,
     /// A transfer created for a move is named and attached as asked.
     echoes_move: bool,
+    /// A route's continuation from GMX with `withdraw: whole`; `report_arriving` answers that many
+    /// reports of its `transferOut` as not final yet, `report_reverted` as reverted; `drained`:
+    /// its GMX Account emptied, its whole plan refused until the `transferOut` is recorded.
+    whole: bool,
+    report_arriving: usize,
+    report_reverted: usize,
+    drained: bool,
+    /// Reports of its `transferOut` answered as never known to the chain.
+    report_unknown: usize,
 }
 
 /// A route's failure.
@@ -120,6 +131,10 @@ struct State {
     intent: Value,
     /// The transfer replaced, as its reads answer it.
     original: Option<Value>,
+    /// Other transfers, by id, as their reads answer them.
+    others: HashMap<String, Value>,
+    /// Runs before each report of a `transferOut` is answered.
+    on_report: Option<Hook>,
     /// A withdrawal prepared, never submitted.
     unsent: bool,
     committed: bool,
@@ -185,6 +200,8 @@ impl State {
             faults,
             intent: Value::Null,
             original: None,
+            others: HashMap::new(),
+            on_report: None,
             unsent,
             committed,
             paid: false,
@@ -303,8 +320,9 @@ impl State {
             "withdrawal": self.o.withdrawal.map(|state| self.withdrawal(state)),
             "funding_plan": self.plan(), "funding_plan_error": null,
             "take_id": self.o.take.then_some(TAKE), "take_final": null,
-            "previous_transfer_id": null, "continuable": null, "cancelled_at": null,
-            "created_at": time(0), "grouped": null,
+            "previous_transfer_id": self.o.whole.then_some(VIA_GMX), "continuable": null,
+            "cancelled_at": null, "created_at": time(0), "grouped": null,
+            "withdraw": self.o.whole.then_some("whole"), "transfer_out_hash": null,
         })
     }
 
@@ -441,16 +459,24 @@ impl State {
             out["funding_plan"] = Value::Null;
             return out;
         }
+        if self.o.drained && out["transfer_out_hash"].is_null() {
+            out["funding_plan"] = Value::Null;
+            out["funding_plan_error"] = json!({"code": "VALIDATION_ERROR", "status": 400,
+                "message": "Insufficient withdrawable balance on GMX: 1 USDC required from margin"});
+            return out;
+        }
         if out["withdrawal"].is_null() {
             if let Some(spent) = self.o.spent {
                 out["funding_plan"]["withdrawal_amount"] = json!(spent);
             }
-            // GMX's `transferOut` reaches the wallet once the live reads show the amount.
-            let landed = self.from() == "gmx" && !self.o.live.is_empty() && {
-                let read = self.o.live[self.live_reads.min(self.o.live.len() - 1)];
-                self.live_reads += 1;
-                read.parse::<u64>().unwrap() >= 1_000_000
-            };
+            // GMX's `transferOut` reaches the wallet once the live reads show the amount, or,
+            // paid whole, once it is recorded.
+            let landed = !out["transfer_out_hash"].is_null()
+                || self.from() == "gmx" && !self.o.live.is_empty() && {
+                    let read = self.o.live[self.live_reads.min(self.o.live.len() - 1)];
+                    self.live_reads += 1;
+                    read.parse::<u64>().unwrap() >= 1_000_000
+                };
             if landed {
                 let plan = &mut out["funding_plan"];
                 plan["withdrawal_amount"] = json!("0");
@@ -578,6 +604,32 @@ impl State {
                 }
                 let answer = self.answer(plan);
                 response(200, answer)
+            }
+            _ if route == format!("POST /v1/transfers/{T1}/transfer_out") => {
+                if let Some(mut hook) = self.on_report.take() {
+                    hook(self);
+                    self.on_report = Some(hook);
+                }
+                if self.o.report_unknown > 0 {
+                    self.o.report_unknown -= 1;
+                    self.intent["transfer_out"] = json!({"hash": body["tx_hash"],
+                        "state": "unknown", "reported_at": time(-600), "replaced_by": null,
+                        "unknown_since": time(0)});
+                    let message = "dropped or replaced";
+                    return refusal(409, "STATE_CONFLICT", message, Some("unknown_transaction"));
+                }
+                if self.o.report_arriving > 0 {
+                    self.o.report_arriving -= 1;
+                    let message = "the transferOut is not final yet";
+                    return refusal(409, "STATE_CONFLICT", message, Some("funds_arriving"));
+                }
+                if self.o.report_reverted > 0 {
+                    self.o.report_reverted -= 1;
+                    let message = "the transferOut reverted";
+                    return refusal(400, "VALIDATION_ERROR", message, Some("reverted"));
+                }
+                self.intent["transfer_out_hash"] = body["tx_hash"].clone();
+                response(200, self.intent.clone())
             }
             _ if route == format!("DELETE /v1/transfers/{T1}") => {
                 let fault = self.fault("cancel");
@@ -737,6 +789,12 @@ impl State {
                 self.paid = true;
                 merge(&mut fill, &json!({"state": "PAID", "payment_leg": "LOCKED"}));
                 response(200, json!({"fills": [fill]}))
+            }
+            _ if request.method.as_str() == "GET"
+                && let Some(other) =
+                    path.strip_prefix("/v1/transfers/").and_then(|id| self.others.get(id)) =>
+            {
+                response(200, other.clone())
             }
             _ => refusal(404, "NOT_FOUND", "no route", None),
         }
@@ -1273,6 +1331,271 @@ async fn a_transfer_out_of_unknown_outcome_is_asked_again_only_once_known_unsent
     *sends.status.lock().unwrap() = Some(crate::SendStatus::NotSent);
     assert_eq!(pending(t.run_with(&request, &sends).await), PendingReason::ArrivalUnconfirmed);
     assert_eq!(sends.count(), 2, "known unsent: asked again");
+}
+
+/// A route's continuation from a GMX stopover, as the route opens it.
+fn stopover(owner: Address) -> TransferRequest {
+    let mut request = venue_from(owner, VenueId::Gmx);
+    request.previous = Some(VIA_GMX.parse().unwrap());
+    request
+}
+
+/// `transfer.test.ts` "a direct transfer from GMX with USDC in the wallet still pays from the
+/// wallet, as before".
+#[tokio::test]
+async fn a_direct_transfer_from_gmx_with_usdc_in_the_wallet_still_pays_from_it() {
+    let t = Taker::new(Options {
+        from: Some("gmx"),
+        chain_balance: Some("3000000"),
+        ..Options::default()
+    })
+    .await;
+    let sends = Sends::default();
+    let request = venue_from(t.owner(), VenueId::Gmx);
+    assert_eq!(states(t.run_with(&request, &sends).await), paid());
+    assert_eq!(t.bodies(&route("POST", "/v1/transfers")).await[0].get("withdraw"), None);
+    assert_eq!(sends.count(), 0);
+    assert_eq!(t.kinds(), [PAY]);
+}
+
+/// `transfer.test.ts` "from a GMX stopover, all of the amount leaves the GMX Account though the
+/// wallet holds USDC, and the take waits for that transferOut's record".
+#[tokio::test]
+async fn a_gmx_stopover_moves_all_of_it_out_and_takes_once_its_transfer_out_is_recorded() {
+    // The wallet, a GMX bot's free margin, already covers the transfer: the plan still
+    // withdraws it whole.
+    let t = Taker::new(Options {
+        from: Some("gmx"),
+        whole: true,
+        withdrawal_amount: Some("1000000"),
+        chain_balance: Some("3000000"),
+        report_arriving: 1,
+        ..Options::default()
+    })
+    .await;
+    let sends = Sends::default();
+    let request = stopover(t.owner());
+    assert_eq!(states(t.run_with(&request, &sends).await), paid());
+    assert_eq!(t.bodies(&route("POST", "/v1/transfers")).await[0]["withdraw"], "whole");
+    let sent = sends.sent.lock().unwrap().clone();
+    let [transfer_out] = sent.try_into().unwrap();
+    assert_eq!(transfer_out.data, gmx::transfer_out(U256::from(1_000_000u64)).to_vec());
+    // Not final at first, reported again while waiting; the take only once it is recorded.
+    let report = route("POST", &format!("/v1/transfers/{T1}/transfer_out"));
+    let hash = json!({"tx_hash": alloy_primitives::B256::repeat_byte(0x33)});
+    assert_eq!(t.bodies(&report).await, vec![hash.clone(), hash]);
+    let calls = t.calls().await;
+    let reported = calls.iter().rposition(|call| *call == report).unwrap();
+    assert!(calls.iter().position(|call| *call == takes()).unwrap() > reported);
+}
+
+/// `transfer.test.ts` "from a GMX stopover, a plan leaving part of the amount to the wallet, or a
+/// GMX Account short of it, stops before anything is sent".
+#[tokio::test]
+async fn a_gmx_stopover_refuses_a_plan_leaving_part_to_the_wallet() {
+    for withdrawn in [None, Some("400000")] {
+        let t = Taker::new(Options {
+            from: Some("gmx"),
+            whole: true,
+            withdrawal_amount: withdrawn,
+            chain_balance: Some("3000000"),
+            ..Options::default()
+        })
+        .await;
+        let sends = Sends::default();
+        let request = stopover(t.owner());
+        let refusal = refused(t.run_with(&request, &sends).await);
+        assert_eq!(refusal, (VerificationKind::Changed, details::FUNDING_PLAN), "{withdrawn:?}");
+        assert_eq!(sends.count(), 0);
+        assert_eq!(t.count(&takes()).await, 0);
+    }
+}
+
+/// The stopover's `transferOut`, sent by an earlier run as `hash`, in the journal.
+async fn journalled(t: &Taker, hash: alloy_primitives::B256) {
+    let key = t.key(&format!("transfer_out:{T1}"));
+    let id = "lamarge.transfer-out.earlier".to_owned();
+    let sent = TransferOut {
+        amount: Amount::from(1_000_000u64),
+        at: 0,
+        id,
+        hash: Some(hash),
+        arrived: false,
+    };
+    records::save(&t.journal, &key, &sent, true).await.unwrap();
+}
+
+/// `transfer.test.ts` "a stopover resumed after its transferOut was mined, the GMX Account
+/// empty, reports the journalled hash before reading the plan".
+#[tokio::test]
+async fn a_resumed_stopover_reports_its_journalled_transfer_out_before_the_plan() {
+    let t = Taker::new(Options {
+        from: Some("gmx"),
+        whole: true,
+        withdrawal_amount: Some("1000000"),
+        chain_balance: Some("4000000"),
+        drained: true,
+        ..Options::default()
+    })
+    .await;
+    let hash = alloy_primitives::B256::repeat_byte(0x44);
+    journalled(&t, hash).await;
+    let sends = Sends::default();
+    assert_eq!(states(t.run_with(&stopover(t.owner()), &sends).await), paid());
+    assert_eq!(sends.count(), 0);
+    let report = route("POST", &format!("/v1/transfers/{T1}/transfer_out"));
+    assert_eq!(t.bodies(&report).await, vec![json!({"tx_hash": hash})]);
+}
+
+/// `transfer.test.ts` "a stopover's transferOut broadcast without a known outcome is never sent
+/// again, however long ago, only reported until it is recorded" and "a stopover's journalled
+/// transferOut that reverted moved nothing: it is forgotten and another is sent".
+#[tokio::test]
+async fn a_journalled_stopover_transfer_out_is_sent_again_only_once_reverted() {
+    for reverted in [false, true] {
+        let t = Taker::new(Options {
+            from: Some("gmx"),
+            whole: true,
+            withdrawal_amount: Some("1000000"),
+            chain_balance: Some("4000000"),
+            report_arriving: if reverted { 0 } else { 2 },
+            report_reverted: usize::from(reverted),
+            ..Options::default()
+        })
+        .await;
+        journalled(&t, alloy_primitives::B256::repeat_byte(0x44)).await;
+        let sends = Sends::default();
+        assert_eq!(states(t.run_with(&stopover(t.owner()), &sends).await), paid());
+        assert_eq!(sends.count(), usize::from(reverted), "reverted: {reverted}");
+    }
+}
+
+/// A replacement dismissed before LaMarge kept such replacements.
+const DISMISSED: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a12";
+
+/// A stopover's continuation `T2` named `client_id`, following `T1` whose `transferOut` is
+/// recorded and, with `left`, whose end left that much in the wallet; `DISMISSED` replaced `T1`.
+async fn following(client_id: &str, left: Option<&str>) -> Taker {
+    let t = Taker::new(Options {
+        from: Some("gmx"),
+        whole: true,
+        withdrawal_amount: Some("1000000"),
+        chain_balance: Some("4000000"),
+        drained: true,
+        ..Options::default()
+    })
+    .await;
+    t.edit(|state| {
+        let mut original = state.intent.clone();
+        original["transfer_out_hash"] = json!(alloy_primitives::B256::repeat_byte(0x44));
+        original["left_in_wallet"] = json!(left);
+        let mut dismissed = state.intent.clone();
+        merge(
+            &mut dismissed,
+            &json!({"id": DISMISSED, "client_transfer_id": format!("retry:{T1}"),
+                    "cancelled_at": time(0)}),
+        );
+        state.others.insert(DISMISSED.to_owned(), dismissed);
+        state.original = Some(original);
+        merge(
+            &mut state.intent,
+            &json!({"id": T2, "client_transfer_id": client_id,
+                    "client_take_id": take_client_id(T2)}),
+        );
+    });
+    let key = t.key("transfer:move-1");
+    let pointer = TransferPointer { intent: T2.parse().unwrap() };
+    records::save(&t.journal, &key, &pointer, false).await.unwrap();
+    t
+}
+
+/// `transfer.test.ts` "a stopover's replacement resumed without its funded marker is taken from
+/// what its original's recorded transferOut brought": its own replacement, the successor of one
+/// dismissed before LaMarge kept them, and neither once the original's funds were left in the
+/// wallet, when the whole plan applies.
+#[tokio::test]
+async fn a_stopover_replacement_without_its_marker_is_funded_by_its_original() {
+    for client_id in [format!("retry:{T1}"), format!("renew:{DISMISSED}")] {
+        let t = following(&client_id, None).await;
+        let sends = Sends::default();
+        assert_eq!(states(t.run_with(&stopover(t.owner()), &sends).await), paid(), "{client_id}");
+        assert_eq!(sends.count(), 0);
+    }
+    let t = following(&format!("retry:{T1}"), Some("1000000")).await;
+    let sends = Sends::default();
+    let refused = t.run_with(&stopover(t.owner()), &sends).await.unwrap_err();
+    assert!(refused.to_string().contains("Insufficient withdrawable balance on GMX"), "{refused}");
+    assert_eq!(sends.count(), 0);
+    assert_eq!(t.count(&takes()).await, 0);
+}
+
+/// `transfer.test.ts` "a stopover's transferOut the chain never knew stops the run with its
+/// state shown, and is never sent again by itself".
+#[tokio::test]
+async fn a_stopover_transfer_out_the_chain_never_knew_stops_with_its_state_shown() {
+    let t = Taker::new(Options {
+        from: Some("gmx"),
+        whole: true,
+        withdrawal_amount: Some("1000000"),
+        chain_balance: Some("4000000"),
+        report_unknown: 2,
+        ..Options::default()
+    })
+    .await;
+    let hash = alloy_primitives::B256::repeat_byte(0x44);
+    journalled(&t, hash).await;
+    let sends = Sends::default();
+    for _ in 0..2 {
+        match t.run_with(&stopover(t.owner()), &sends).await {
+            Ok(TransferOutcome::Pending { intent, reason }) => {
+                assert_eq!(reason, PendingReason::TransferOutUnknown);
+                let shown = intent.transfer_out.unwrap();
+                assert_eq!(
+                    (shown.hash, shown.state),
+                    (hash, crate::model::TransferOutState::Unseen)
+                );
+            }
+            other => panic!("not pending: {other:?}"),
+        }
+    }
+    assert_eq!(sends.count(), 0);
+    assert_eq!(transfer_out_record(&t).await.unwrap()["hash"], json!(hash));
+}
+
+/// `transfer.test.ts` "a reverted transferOut forgets only the hash it reported: one another run
+/// journalled meanwhile stays".
+#[tokio::test]
+async fn a_reverted_transfer_out_forgets_only_the_hash_it_reported() {
+    use futures_util::FutureExt as _;
+    let t = Taker::new(Options {
+        from: Some("gmx"),
+        whole: true,
+        withdrawal_amount: Some("1000000"),
+        chain_balance: Some("4000000"),
+        report_reverted: 1,
+        ..Options::default()
+    })
+    .await;
+    journalled(&t, alloy_primitives::B256::repeat_byte(0x44)).await;
+    let other = alloy_primitives::B256::repeat_byte(0x55);
+    let (journal, key) = (t.journal.clone(), t.key(&format!("transfer_out:{T1}")));
+    t.edit(|state| {
+        state.on_report = Some(Box::new(move |_| {
+            let sent = TransferOut {
+                amount: Amount::from(1_000_000u64),
+                at: 0,
+                id: "lamarge.transfer-out.other".to_owned(),
+                hash: Some(other),
+                arrived: false,
+            };
+            // The in-memory journal saves when asked.
+            records::save(&journal, &key, &sent, true).now_or_never().unwrap().unwrap();
+        }));
+    });
+    let sends = Sends::default();
+    assert_eq!(states(t.run_with(&stopover(t.owner()), &sends).await), paid());
+    assert_eq!(transfer_out_record(&t).await.unwrap()["hash"], json!(other));
+    assert_eq!(sends.count(), 0);
 }
 
 // The plan decides the withdrawal.
@@ -2608,4 +2931,18 @@ fn a_persisted_request_keeps_its_json() {
 
     assert_eq!(serde_json::to_value(&request).unwrap(), pinned);
     assert_eq!(serde_json::from_value::<TransferRequest>(pinned).unwrap(), request);
+}
+
+/// A replacement or successor names the transfer it follows in the hyphenated form the SDKs
+/// write, as LaMarge reads it: no other form of the same id.
+#[test]
+fn only_a_hyphenated_id_is_followed() {
+    // A form no client id can hold follows nothing either.
+    let named = |id: &str| ClientId::new(id).ok().and_then(|id| followed(&id));
+    assert_eq!(named(&format!("retry:{T1}")), Some(T1.parse().unwrap()));
+    assert_eq!(named(&format!("renew:{}", T1.to_uppercase())), Some(T1.parse().unwrap()));
+    for other in [T1.replace('-', ""), format!("{{{T1}}}"), format!("urn:uuid:{T1}")] {
+        assert_eq!(named(&format!("retry:{other}")), None, "{other}");
+    }
+    assert_eq!(named("retry:route-1.2"), None);
 }

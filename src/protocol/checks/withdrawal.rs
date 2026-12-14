@@ -216,6 +216,13 @@ pub fn withdrawal_cost(raw: &Value, venue: &VenueId) -> Result<Amount, Verificat
     arrives.map(Amount::new).ok_or(differs(details::AMOUNT))
 }
 
+/// Aster's fee on top of what an Aster withdrawal delivers, in USDT base units.
+pub(crate) fn aster_withdrawal_fee(raw: &Value) -> Result<Amount, VerificationError> {
+    let parsed = aster::parse_withdrawal(raw)?;
+    let fee = deployments::decimal_units(&parsed.message.fee, deployments::ASTER.decimals);
+    fee.map(Amount::new).ok_or(differs(details::FEE))
+}
+
 /// What a margin withdrawal of `venue` moves out of the account: Hyperliquid and Polymarket move
 /// exactly the signed amount; any other venue is refused.
 pub(crate) fn margin_withdrawal_cost(

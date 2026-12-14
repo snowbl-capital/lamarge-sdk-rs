@@ -167,6 +167,9 @@ ops! {
     SUBMIT_TRANSFER_WITHDRAWAL =
         Op::post("submitTransferWithdrawal", "/v1/transfers/{id}/withdrawal", Session)
             .retried();
+    /// Idempotent by its hash: a repeat answers the transfer.
+    REPORT_TRANSFER_OUT =
+        Op::post("reportTransferOut", "/v1/transfers/{id}/transfer_out", Session).retried();
     PREPARE_TRANSFER_CONVERSION = Op::post(
         "prepareTransferConversion",
         "/v1/transfers/{id}/conversion/prepare",
