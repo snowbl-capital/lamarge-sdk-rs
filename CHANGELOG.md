@@ -4,6 +4,16 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-15
+
+### Added
+
+- `MoveQuote::candidates`: every option a quote's plan ranked under its mode (`MoveCandidate`), LaMarge's makers with the best bridge of what they leave, then each provider's bridge of the whole amount: what each is expected to deliver (`amount_out`, and `value`, what it is ranked by), `eta_seconds`, `fees` (`MoveCandidateFees`), what it leaves `unallocated`, its path (`steps`, each a `MoveStep` of a `MoveStepKind` with its own fee and ETA where known), or why the plan cannot take it (`CandidateUnavailable`, `Slow` keeping its figures); the plan's own is `chosen`, with `ChosenBecause`. `None` without a mode, from a server before it, and where they don't read as this version knows them: a warning is logged, and neither the quote nor a journalled plan is ever refused for them. `MovePlan::candidates` keeps the first quote's in the journal; a plan journalled before has none.
+
+### Fixed
+
+- A run resuming a move already planned logs its warning about another narrowing of the bridge providers only when it names one (`providers`) that differs from the journalled one. A run leaving it unset, as a caller letting the journalled narrowing win does, keeps the journalled plan silently; before, it warned on every resumed run.
+
 ## [0.10.2] - 2026-12-14
 
 ### Added

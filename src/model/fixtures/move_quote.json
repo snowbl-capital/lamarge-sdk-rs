@@ -61,5 +61,117 @@
       "lamarge": true,
       "provider": "relay"
     }
-  }
+  },
+  "candidates": [
+    {
+      "lamarge": true,
+      "provider": "relay",
+      "amount_out": "99987500",
+      "value": "99987500",
+      "eta_seconds": 60,
+      "fees": {
+        "lamarge": "2500",
+        "provider": "10000",
+        "gas": null,
+        "origin": "0"
+      },
+      "unallocated": "0",
+      "unallocated_reason": null,
+      "steps": [
+        {
+          "kind": "take",
+          "from": {
+            "venue": "hyperliquid"
+          },
+          "to": {
+            "venue": "wallet",
+            "chain_id": 137,
+            "token": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359"
+          },
+          "provider": null,
+          "fee": "2500",
+          "eta_seconds": 60
+        },
+        {
+          "kind": "bridge",
+          "from": {
+            "venue": "hyperliquid"
+          },
+          "to": {
+            "venue": "wallet",
+            "chain_id": 137,
+            "token": "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb"
+          },
+          "provider": "relay",
+          "fee": "10000",
+          "eta_seconds": 12
+        }
+      ],
+      "unavailable": null,
+      "chosen": true,
+      "chosen_because": "delivers_most"
+    },
+    {
+      "lamarge": false,
+      "provider": "relay",
+      "amount_out": "99980000",
+      "value": "99980000",
+      "eta_seconds": 12,
+      "fees": {
+        "lamarge": "0",
+        "provider": "20000",
+        "gas": "0",
+        "origin": "0"
+      },
+      "unallocated": "0",
+      "unallocated_reason": null,
+      "steps": [
+        {
+          "kind": "bridge",
+          "from": {
+            "venue": "hyperliquid"
+          },
+          "to": {
+            "venue": "wallet",
+            "chain_id": 137,
+            "token": "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb"
+          },
+          "provider": "relay",
+          "fee": "20000",
+          "eta_seconds": 12
+        },
+        {
+          "kind": "deposit",
+          "from": {
+            "venue": "wallet",
+            "chain_id": 137,
+            "token": "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb"
+          },
+          "to": {
+            "venue": "polymarket"
+          },
+          "provider": null,
+          "fee": null,
+          "eta_seconds": null
+        }
+      ],
+      "unavailable": null,
+      "chosen": false,
+      "chosen_because": null
+    },
+    {
+      "lamarge": false,
+      "provider": "cctp_fast",
+      "amount_out": null,
+      "value": null,
+      "eta_seconds": null,
+      "fees": null,
+      "unallocated": "100000000",
+      "unallocated_reason": "unsupported",
+      "steps": [],
+      "unavailable": "unsupported",
+      "chosen": false,
+      "chosen_because": null
+    }
+  ]
 }

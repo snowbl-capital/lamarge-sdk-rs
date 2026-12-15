@@ -1427,7 +1427,7 @@
             "session": []
           }
         ],
-        "description": "What LaMarge's makers fill now and what an external bridge would carry of the rest, at the floor rate `min_out / amount_in` ([moves](/how-it-works#moves-and-bridges)), against one bridge of the whole amount: under `mode`, the plan that delivers the most. A plan, not a reservation: each part is quoted again before signing. A refusal only LaMarge's part meets (no route, no liquidity, an Aster account without a deposit…) is `lamarge_unavailable`; the bridge's, `bridge_unavailable`. `modes` gives each mode's plan, what it delivers and when.",
+        "description": "What LaMarge's makers fill now and what an external bridge would carry of the rest, at the floor rate `min_out / amount_in` ([moves](/how-it-works#moves-and-bridges)), against one bridge of the whole amount: under `mode`, the plan that delivers the most. A plan, not a reservation: each part is quoted again before signing. A refusal only LaMarge's part meets (no route, no liquidity, an Aster account without a deposit…) is `lamarge_unavailable`; the bridge's, `bridge_unavailable`. `modes` gives each mode's plan, what it delivers and when; `candidates`, every option the mode's plan ranked and why it took its own.",
         "parameters": [
           {
             "name": "from",
@@ -3845,7 +3845,7 @@
         ],
         "operationId": "cancelTransfer",
         "summary": "Dismiss a transfer without a take",
-        "description": "Blocks the intent's take and prepared withdrawal; repeats answer 204. Refused with a take, a `queued`, `submitting` or `unknown` withdrawal, or a `prepared` or `pending` conversion; relayed funds stay put. A route's first transfer (with `then`) whose take is final can be dismissed: its continuations that neither took nor hold a withdrawal in flight, a reported GMX `transferOut` or GMX funds moved to the wallet are cancelled with it, and what it delivered stays on the intermediate venue. A transfer whose reported `transferOut` is not recorded yet is refused: report it, or its replacement; once that `transferOut` was `unknown` for a day, still unknown to the node, and a read of every block since the transfer was created, on to the head, finds no replacement, it is dismissed with `cancel_reason` `transfer_out_unknown`: if that `transferOut` never mined, its funds are in the GMX Account. A continuation with a recorded GMX `transferOut`, or paying from one (a replacement or successor of it), waits for its take: refused while a take of its route runs, and for a day after the `transferOut` was recorded unless its `to` venue is disabled. Dismissed then, it and every continuation paying from that `transferOut` end, those whose take paid none of it cancelled, its funds staying in the payer's wallet, as GMX margin: `left_in_wallet` on the transfer that sent it shows how much. LaMarge ends them itself once the day passed with no take running.",
+        "description": "Blocks the intent's take and prepared withdrawal; repeats answer 204. Refused with a take, a `queued`, `submitting` or `unknown` withdrawal, or a `prepared` or `pending` conversion; relayed funds stay put. A route's first transfer (with `then`) whose take is final can be dismissed: its continuations that neither took nor hold a withdrawal in flight, a reported GMX `transferOut` or GMX funds moved to the wallet are cancelled with it, and what it delivered stays on the intermediate venue. A transfer whose reported `transferOut` is not recorded yet is refused: report it, or its replacement. Ten minutes after it was reported, a dismissal reads the chain as a report would, a hash never reported again answered `unknown` from then; once that `transferOut` was `unknown` for a day, still unknown to the node, and every block since the transfer was created, read once more since it was first dismissed and on to the head, holds no replacement, the transfer is dismissed with `cancel_reason` `transfer_out_unknown` (never while its take runs): if that `transferOut` never mined, its funds are in the GMX Account. That read takes a minute's turn per transfer within LaMarge's budgets, a few dismissals when many blocks passed. A continuation with a recorded GMX `transferOut`, or paying from one (a replacement or successor of it), waits for its take: refused while a take of its route runs, and for a day after the `transferOut` was recorded unless its `to` venue is disabled. Dismissed then, it and every continuation paying from that `transferOut` end, those whose take paid none of it cancelled, its funds staying in the payer's wallet, as GMX margin: `left_in_wallet` on the transfer that sent it shows how much. LaMarge ends them itself once the day passed with no take running.",
         "security": [
           {
             "session": []
@@ -4258,7 +4258,7 @@
         ],
         "operationId": "reportTransferOut",
         "summary": "Record this transfer's GMX transferOut",
-        "description": "For a route's continuation with `withdraw` `whole`: the payer's own `transferOut` of `amount_in` from its GMX Account to its address, recorded once its receipt is final; its funding plan then withdraws nothing ([routes through another venue](/how-it-works#routes-through-another-venue)). The transaction must be the payer's, to GMX's MultichainTransferRouter, with the plan's calldata, succeeded, and mined after the transfer was created; one per transfer, never another transfer's or a direct operation's. Repeats with the same hash answer the transfer. Until recorded, the last hash reported shows as the transfer's `transfer_out`. One the node still does not know ten minutes after it was first reported is looked for as replaced, at most once a minute, through the blocks since the transfer was created, each look reading on from the last: the payer's own `transferOut` of `amount_in`, whose USDC reached its address and that no other transfer or direct operation recorded or reported, is checked and recorded in its place, the reported hash still answering the transfer. The hash is `unknown` only once every block since the creation was read with none found. A continuation paying from an earlier `transferOut` records none.",
+        "description": "For a route's continuation with `withdraw` `whole`: the payer's own `transferOut` of `amount_in` from its GMX Account to its address, recorded once its receipt is final; its funding plan then withdraws nothing ([routes through another venue](/how-it-works#routes-through-another-venue)). The transaction must be the payer's, to GMX's MultichainTransferRouter, with the plan's calldata, succeeded, and mined after the transfer was created; one per transfer, never another transfer's or a direct operation's. Repeats with the same hash answer the transfer. Until recorded, the last hash reported shows as the transfer's `transfer_out`. A hash another transfer of the payer reported, or another operation recorded, is refused. One the node still does not know ten minutes after it was first reported is looked for as replaced, at most once a minute within LaMarge's budgets, through the blocks since the transfer was created, each look reading on from the last: the payer's own `transferOut` of `amount_in`, whose USDC reached its address and that no other transfer or direct operation recorded or reported, is checked and recorded in its place, the reported hash still answering the transfer. The hash is `unknown` only once every block since the creation was read with none found. A continuation paying from an earlier `transferOut` records none.",
         "security": [
           {
             "session": []
@@ -7219,6 +7219,252 @@
                 "type": "null"
               }
             ]
+          },
+          "candidates": {
+            "description": "With a mode, every option the plan ranked under it: LaMarge's makers with the best bridge of what they leave, then each provider's bridge of the whole amount, in the order of `BridgeProvider`. Each says what it is expected to deliver, what each party keeps, when and its path, or why the plan cannot take it; the plan's own is `chosen`. Null without a mode; servers before it leave it out.",
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/MoveCandidate"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MoveCandidate": {
+        "type": "object",
+        "description": "An option a move's plan ranked. Amounts but `unallocated` are in the destination token.",
+        "required": [
+          "lamarge",
+          "provider",
+          "amount_out",
+          "value",
+          "eta_seconds",
+          "fees",
+          "unallocated",
+          "unallocated_reason",
+          "steps",
+          "unavailable",
+          "chosen",
+          "chosen_because"
+        ],
+        "properties": {
+          "lamarge": {
+            "type": "boolean",
+            "description": "Whether LaMarge's makers take part."
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BridgeProvider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The bridge it takes: of what LaMarge's makers leave beside them, else of the whole amount; null for the makers alone."
+          },
+          "amount_out": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Expected; null when it delivers nothing."
+          },
+          "value": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the plan ranks it by, `amount_out` less the payer's own gas where priced; null when it delivers nothing."
+          },
+          "eta_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Its slowest part's estimate; null when it delivers nothing."
+          },
+          "fees": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MoveCandidateFees"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when it delivers nothing."
+          },
+          "unallocated": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "What it leaves at the origin, in the origin token."
+          },
+          "unallocated_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoveStep"
+            },
+            "description": "Its path in order, LaMarge's takes before the bridge of what they leave; empty when it delivers nothing."
+          },
+          "unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "no_route",
+              "no_liquidity",
+              "no_deposit",
+              "not_admitted",
+              "unhealthy",
+              "fee_consent",
+              "insufficient_liquidity",
+              "below_minimum",
+              "unsupported",
+              "hyperliquid_mode",
+              "provider_unavailable",
+              "slippage",
+              "disabled",
+              "slow",
+              "gas_short",
+              null
+            ],
+            "description": "Why the plan cannot take it, LaMarge's makers' reason (`lamarge_unavailable`) or the provider's (`bridge_unavailable`); `slow` when the `fast` mode leaves it out, its figures kept."
+          },
+          "chosen": {
+            "type": "boolean",
+            "description": "The plan's own."
+          },
+          "chosen_because": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "delivers_most",
+              "makers_on_tie",
+              "sooner_on_tie",
+              "only_route",
+              null
+            ],
+            "description": "The chosen one's, against the others the mode allows: none is valued as much (`delivers_most`), a bridge is valued as much and LaMarge's makers stay (`makers_on_tie`), another bridge is valued as much and is slower (`sooner_on_tie`), or no other is allowed (`only_route`). Null on the others."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MoveCandidateFees": {
+        "type": "object",
+        "required": [
+          "lamarge",
+          "provider",
+          "gas",
+          "origin"
+        ],
+        "description": "What each party keeps of a candidate, in the destination token.",
+        "properties": {
+          "lamarge": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "LaMarge's makers' part: what it takes, valued at par, less what it delivers (their price and LaMarge's fee)."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "gas": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The payer's own transactions on the origin chain, as `BridgeQuote.fees.gas`; null without a bridge, or when not priced."
+          },
+          "origin": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "What the origin keeps before the bridge, as `BridgeQuote.fees.origin`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MoveStep": {
+        "type": "object",
+        "required": [
+          "kind",
+          "from",
+          "to",
+          "provider",
+          "fee",
+          "eta_seconds"
+        ],
+        "description": "A step of a candidate's path.",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "conversion",
+              "take",
+              "withdrawal",
+              "bridge",
+              "deposit"
+            ],
+            "description": "`conversion`: a Polygon native-USDC wallet's into pUSD before LaMarge's take. `take`: LaMarge's makers'. `withdrawal`: the origin account's to the payer's wallet the bridge leaves from (Polymarket, GMX, Aster). `bridge`: the provider's. `deposit`: into the destination account by the bridge's own calls (Relay into Polymarket, GMX or Aster; CCTP into Hyperliquid through Circle's forwarder)."
+          },
+          "from": {
+            "$ref": "#/components/schemas/MoveEndpoint"
+          },
+          "to": {
+            "$ref": "#/components/schemas/MoveEndpoint"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BridgeProvider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A bridge's."
+          },
+          "fee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it keeps, in the destination token: a take's price at par, the origin's withdrawal fee, the bridge's with the payer's gas where priced (and Lighter's transfer fee). Null for a step whose cost is its bridge's."
+          },
+          "eta_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Its own estimate; null where it is part of the bridge's, or not known."
           }
         },
         "additionalProperties": false
@@ -10725,7 +10971,7 @@
                       "null"
                     ],
                     "format": "date-time",
-                    "description": "When it was first answered `unknown`; a day later the transfer may be dismissed. Null in any other state."
+                    "description": "When it was first answered `unknown`, kept while later blocks are read for its replacement; a day later the transfer may be dismissed. Null otherwise."
                   }
                 },
                 "additionalProperties": false

@@ -1625,3 +1625,21 @@ async fn a_lighter_origin_signs_one_transfer_to_relays_account() {
     assert!(other.run().await.is_err());
     assert_eq!(other.harness.flow_signatures(), 0);
 }
+
+/// "candidates only say what the plan compared": a shape this version doesn't read leaves them
+/// out, and never refuses the quote, its plan, nor a plan journalled with them.
+#[tokio::test]
+async fn candidates_that_dont_read_leave_the_quote_and_its_plan_whole() {
+    let mut answer = quote(None, Some(HUNDRED), 0, None);
+    answer["candidates"] = json!([{"lamarge": "yes", "steps": [{"kind": 7}]}]);
+    let read: crate::model::MoveQuote = serde_json::from_value(answer.clone()).unwrap();
+    assert_eq!((read.candidates, read.bridge.is_some()), (None, true));
+    let s = Scenario::hypercore(answer).await;
+    let session = s.harness.session_with(s.journal.clone()).await;
+    let plan = session.move_plan(&s.request).await.unwrap();
+    assert_eq!((&plan.candidates, &plan.provider), (&None, &Some(BridgeProvider::Relay)));
+    let mut stored = serde_json::to_value(&plan).unwrap();
+    stored["candidates"] = json!({"from": "a later version"});
+    let stored: MovePlan = serde_json::from_value(stored).unwrap();
+    assert_eq!(stored.candidates, None);
+}

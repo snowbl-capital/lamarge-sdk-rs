@@ -171,6 +171,75 @@ impl BridgeProvider {
 }
 
 open_enum! {
+    /// Why a move's plan cannot take a candidate: LaMarge's makers' reason
+    /// ([`LamargeUnavailable`]) or a provider's ([`BridgeUnavailable`]).
+    pub enum CandidateUnavailable {
+        /// No LaMarge route between the endpoints.
+        NoRoute = "no_route",
+        /// No maker fills at the floor rate.
+        NoLiquidity = "no_liquidity",
+        /// The destination account cannot receive yet.
+        NoDeposit = "no_deposit",
+        /// The account is not admitted.
+        NotAdmitted = "not_admitted",
+        /// A venue or chain is unhealthy.
+        Unhealthy = "unhealthy",
+        /// The pair's fee is above `max_fee_bps`.
+        FeeConsent = "fee_consent",
+        /// The provider lacks the liquidity.
+        InsufficientLiquidity = "insufficient_liquidity",
+        /// Below the provider's or the venue's minimum.
+        BelowMinimum = "below_minimum",
+        /// No such bridge for these endpoints.
+        Unsupported = "unsupported",
+        /// A portfolio-margin Hyperliquid account, or one in an unsupported mode, cannot be the
+        /// origin.
+        HyperliquidMode = "hyperliquid_mode",
+        /// The provider did not answer in time.
+        ProviderUnavailable = "provider_unavailable",
+        /// The provider's guaranteed output misses the part's floor.
+        Slippage = "slippage",
+        /// The deployment has no such provider.
+        Disabled = "disabled",
+        /// Over five minutes, which the fast mode leaves out: its figures are kept.
+        Slow = "slow",
+        /// From Aster, the payer holds too little BNB on BSC for the bridge's approval and
+        /// deposit.
+        GasShort = "gas_short",
+    }
+}
+
+open_enum! {
+    /// Why a move's plan took its candidate over the others its mode allows.
+    pub enum ChosenBecause {
+        /// No other is valued as much.
+        DeliversMost = "delivers_most",
+        /// A bridge is valued as much: LaMarge's makers stay, whatever the ETA.
+        MakersOnTie = "makers_on_tie",
+        /// Another bridge is valued as much, and is slower.
+        SoonerOnTie = "sooner_on_tie",
+        /// No other is allowed.
+        OnlyRoute = "only_route",
+    }
+}
+
+open_enum! {
+    /// What a step of a candidate's path does.
+    pub enum MoveStepKind {
+        /// A Polygon native-USDC wallet's conversion into pUSD before LaMarge's take.
+        Conversion = "conversion",
+        /// A take of LaMarge's makers.
+        Take = "take",
+        /// The origin account's withdrawal to the payer's wallet the bridge leaves from.
+        Withdrawal = "withdrawal",
+        /// The provider's bridge.
+        Bridge = "bridge",
+        /// The deposit into the destination account by the bridge's own calls.
+        Deposit = "deposit",
+    }
+}
+
+open_enum! {
     /// How a move's plan ranks LaMarge's makers and bridges.
     pub enum MoveMode {
         /// Leaves out routes expected to take over five minutes, then takes what delivers the
@@ -249,6 +318,111 @@ pub struct MoveQuote {
     /// Each mode's plan, to show what one gains on the other; `None` without a mode.
     #[serde(deserialize_with = "super::required")]
     pub modes: Option<MovePlans>,
+    /// Every option the mode's plan ranked, its own marked: LaMarge's makers with the best
+    /// bridge of what they leave, then each provider's bridge of the whole amount. `None`
+    /// without a mode, from a server before it, and where they don't read as this version
+    /// knows them.
+    #[serde(default, deserialize_with = "candidates_or_none")]
+    pub candidates: Option<Vec<MoveCandidate>>,
+}
+
+/// A quote's or a plan's `candidates`, which only say what the plan compared and steer nothing:
+/// a shape this version doesn't read is `None`, with a warning, never a quote or a journalled
+/// plan refused for it.
+pub(crate) fn candidates_or_none<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<MoveCandidate>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(read) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    match serde_json::from_value(read) {
+        Ok(candidates) => Ok(Some(candidates)),
+        Err(error) => {
+            tracing::warn!(%error, "a move plan's candidates don't read: left out");
+            Ok(None)
+        }
+    }
+}
+
+/// An option a move's plan ranked under its mode. Amounts but `unallocated` are in the
+/// destination token's base units.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MoveCandidate {
+    /// Whether LaMarge's makers take part.
+    pub lamarge: bool,
+    /// The bridge it takes: of what LaMarge's makers leave beside them, else of the whole
+    /// amount; `None` for the makers alone.
+    #[serde(deserialize_with = "super::required")]
+    pub provider: Option<BridgeProvider>,
+    /// Expected; `None` when it delivers nothing.
+    #[serde(deserialize_with = "super::required")]
+    pub amount_out: Option<Amount>,
+    /// What the plan ranks it by: `amount_out` less the payer's own gas where priced.
+    #[serde(deserialize_with = "super::required")]
+    pub value: Option<Amount>,
+    /// Its slowest part's estimate, in seconds.
+    #[serde(deserialize_with = "super::required")]
+    pub eta_seconds: Option<u64>,
+    /// What each party keeps.
+    #[serde(deserialize_with = "super::required")]
+    pub fees: Option<MoveCandidateFees>,
+    /// What it leaves at the origin, in the origin token's base units.
+    pub unallocated: Amount,
+    /// Why.
+    #[serde(deserialize_with = "super::required")]
+    pub unallocated_reason: Option<String>,
+    /// Its path in order, LaMarge's takes before the bridge of what they leave.
+    pub steps: Vec<MoveStep>,
+    /// Why the plan cannot take it.
+    #[serde(deserialize_with = "super::required")]
+    pub unavailable: Option<CandidateUnavailable>,
+    /// The plan's own.
+    pub chosen: bool,
+    /// Why the plan took it, on the chosen one.
+    #[serde(deserialize_with = "super::required")]
+    pub chosen_because: Option<ChosenBecause>,
+}
+
+/// What each party keeps of a [`MoveCandidate`], in the destination token's base units.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MoveCandidateFees {
+    /// LaMarge's makers' part: what it takes, valued at par, less what it delivers.
+    pub lamarge: Amount,
+    /// The bridge's provider.
+    pub provider: Amount,
+    /// The payer's own transactions on the origin chain; `None` without a bridge, or when not
+    /// priced.
+    #[serde(deserialize_with = "super::required")]
+    pub gas: Option<Amount>,
+    /// The origin, before the bridge.
+    pub origin: Amount,
+}
+
+/// A step of a [`MoveCandidate`]'s path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MoveStep {
+    /// What it does.
+    pub kind: MoveStepKind,
+    /// Where it starts.
+    pub from: MoveEndpoint,
+    /// Where it ends.
+    pub to: MoveEndpoint,
+    /// A bridge's provider.
+    #[serde(deserialize_with = "super::required")]
+    pub provider: Option<BridgeProvider>,
+    /// What it keeps, in the destination token's base units; `None` for a step whose cost is
+    /// its bridge's.
+    #[serde(deserialize_with = "super::required")]
+    pub fee: Option<Amount>,
+    /// Its own estimate, in seconds; `None` where it is part of the bridge's, or not known.
+    #[serde(deserialize_with = "super::required")]
+    pub eta_seconds: Option<u64>,
 }
 
 /// Each mode's plan of a [`MoveQuote`].

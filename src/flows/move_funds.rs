@@ -26,8 +26,8 @@ use crate::{
     deployments,
     model::{
         ArrivalState, BridgeFees, BridgeProvider, BridgeState, BridgeUnavailable, ConversionState,
-        DirectState, FillState, Funding, Move, MoveEndpoint, MoveMode, MoveVenue, Route,
-        TransferIntent, WithdrawalState,
+        DirectState, FillState, Funding, Move, MoveCandidate, MoveEndpoint, MoveMode, MoveVenue,
+        Route, TransferIntent, WithdrawalState,
     },
     protocol::{
         aster,
@@ -92,8 +92,8 @@ impl MoveFundsRequest {
     /// Narrows the bridge providers the move may take, as [`MoveQuery::providers`]: its plan
     /// and every bridge of the move. The plan journals it, and a move already planned keeps its
     /// journalled narrowing, none for a plan journalled before narrowings, whatever a later run
-    /// names (a warning is logged when they differ). None leaves the move to LaMarge's makers, the
-    /// rest unallocated as `unsupported`.
+    /// names (a warning is logged when it names another; unset, it says nothing). None leaves the
+    /// move to LaMarge's makers, the rest unallocated as `unsupported`.
     #[must_use]
     pub fn providers(mut self, providers: impl IntoIterator<Item = BridgeProvider>) -> Self {
         self.providers = Some(providers.into_iter().collect());
@@ -148,6 +148,14 @@ pub struct MovePlan {
     /// crate's order; `None` for every one it carries out, as for a plan journalled before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<Vec<BridgeProvider>>,
+    /// What its first quote ranked under the move's mode ([`crate::model::MoveQuote::candidates`]), the
+    /// plan's own marked; `None` from a server before it, or for a plan journalled before.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::model::candidates_or_none"
+    )]
+    pub candidates: Option<Vec<MoveCandidate>>,
 }
 
 /// The provider a narrowed plan without one journals: an earlier version, which reads no
@@ -343,8 +351,9 @@ impl Session {
         if let Some(plan) = records::load::<MovePlan>(self.journal(), &key).await? {
             let plan = plan.read();
             // The journalled narrowing wins, none for a plan journalled before narrowings: a run
-            // never changes the providers its move's bridges may take.
-            if plan.providers != narrowed {
+            // never changes the providers its move's bridges may take. A run naming none has no
+            // opinion: only one naming another is told.
+            if narrowed.is_some() && plan.providers != narrowed {
                 tracing::warn!(
                     client_move_id = %terms.client_move_id,
                     "move planned with another narrowing of its bridge providers: the plan keeps its own"
@@ -417,6 +426,7 @@ impl Session {
             fees: quote.bridge.as_ref().map(|bridge| bridge.fees.clone()),
             provider: quote.bridge.map(|bridge| bridge.provider),
             providers: narrowed,
+            candidates: quote.candidates,
         })
     }
 
