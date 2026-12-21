@@ -408,6 +408,11 @@ pub struct MoveStep {
     /// its bridge's.
     #[serde(deserialize_with = "super::required")]
     pub fee: Option<Amount>,
+    /// What a take delivers beyond what it takes, at par, in the destination token's base units;
+    /// its `fee` is then 0. A route's legs may cost and gain in turn: the candidate's
+    /// [`MoveCandidateFees::lamarge`] nets them. `None` otherwise, and from a server before it.
+    #[serde(default)]
+    pub gain: Option<Amount>,
     /// Its own estimate, in seconds; `None` where it is part of the bridge's, or not known.
     #[serde(deserialize_with = "super::required")]
     pub eta_seconds: Option<u64>,

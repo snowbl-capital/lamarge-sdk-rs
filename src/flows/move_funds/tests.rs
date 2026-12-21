@@ -1611,3 +1611,17 @@ async fn candidates_that_dont_read_leave_the_quote_and_its_plan_whole() {
     let stored: MovePlan = serde_json::from_value(stored).unwrap();
     assert_eq!(stored.candidates, None);
 }
+
+#[test]
+fn a_take_reads_its_gain_and_a_step_from_a_server_before_none() {
+    let step = |gain: Option<&str>| {
+        let mut step = json!({"kind": "take", "from": {"venue": "polymarket"},
+            "to": {"venue": "aster"}, "provider": null, "fee": "0", "eta_seconds": 60});
+        if let Some(gain) = gain {
+            step["gain"] = json!(gain);
+        }
+        serde_json::from_value::<crate::model::MoveStep>(step).unwrap().gain
+    };
+    assert_eq!(step(Some("649491")), Some(crate::types::Amount::from(649_491u64)));
+    assert_eq!(step(None), None);
+}

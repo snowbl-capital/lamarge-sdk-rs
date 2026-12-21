@@ -7459,6 +7459,17 @@
             ],
             "description": "What it keeps, in the destination token: a take's price at par, the origin's withdrawal fee, the bridge's with the payer's gas where priced (and Lighter's transfer fee). Null for a step whose cost is its bridge's."
           },
+          "gain": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a take delivers beyond what it takes, at par, in the destination token; its `fee` is then 0. A route's legs may cost and gain in turn: the candidate's `fees.lamarge` nets them. Null otherwise; absent from a server before it."
+          },
           "eta_seconds": {
             "type": [
               "integer",
