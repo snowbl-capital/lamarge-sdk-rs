@@ -499,8 +499,9 @@ enum Withdrawn {
 }
 
 enum AsterOut {
-    /// What arrived in the BSC wallet, and Aster's fee on top of it.
-    Arrived(U256, U256),
+    /// What arrived in the BSC wallet, Aster's fee on top of it, and whether this store signed it
+    /// rather than following another store's withdrawal.
+    Arrived(U256, U256, bool),
     /// Nothing for the bridge, for this lasting reason.
     Ended(&'static str),
     /// A wait to end the run on.
@@ -904,12 +905,14 @@ impl MoveRun<'_> {
             return Ok(Ok((U256::ZERO, U256::ZERO)));
         }
         Ok(Ok(match self.aster_to_wallet(move_id, plan, share).await? {
-            AsterOut::Arrived(moved, fee) => {
-                // Below a millionth, or another store's smaller withdrawal: the rest stays on
-                // Aster.
+            AsterOut::Arrived(moved, fee, own) => {
+                // Below a millionth, past Aster's withdrawable, or another store's smaller
+                // withdrawal: the rest is left unallocated.
                 let rest = share.saturating_sub(moved + fee);
                 let why = if rest < aster_withdrawal_step() {
                     "below_minimum"
+                } else if own {
+                    "withdrawal_refused"
                 } else {
                     "withdrawal_recorded"
                 };
@@ -953,7 +956,12 @@ impl MoveRun<'_> {
                     let part = Part::new(name, Amount::new(moved + fee), Source::Origin);
                     budget::reserve(session, terms, part).await?;
                     budget::amend(session, terms, name, Amend::Credit(arrival.amount)).await?;
-                    return Ok(AsterOut::Arrived(moved, fee));
+                    let id = client_id(format!("{move_id}.w"))?;
+                    let own = super::withdraw::journalled(session, &id).await?.is_some()
+                        && records::load::<Following>(session.journal(), &following)
+                            .await?
+                            .is_none();
+                    return Ok(AsterOut::Arrived(moved, fee, own));
                 }
                 Some(arrival) if arrival.state == ArrivalState::Unseen => {
                     return ended("arrival_unseen").await;
@@ -968,7 +976,9 @@ impl MoveRun<'_> {
                         Some(decided) => decided,
                         None => match self.aster_withdrawal(move_id, plan, share).await? {
                             Ok((out, fee)) => {
-                                let part = Part::new(name, Amount::new(out + fee), Source::Origin);
+                                // The whole part, whatever the withdrawable leaves of it: every
+                                // later run sees the same part.
+                                let part = Part::new(name, Amount::new(share), Source::Origin);
                                 budget::reserve(session, terms, part).await?;
                                 *decided.insert((out, fee))
                             }
@@ -1029,8 +1039,9 @@ impl MoveRun<'_> {
     }
 
     /// What an Aster withdrawal of `amount` delivers and its fee: the journalled one's, else
-    /// `amount` less the current fee floored to a millionth. A lasting reason when unpriced,
-    /// past the floor or the plan's fee, or above the withdrawable.
+    /// `amount`, at most the withdrawable, less the current fee floored to a millionth. A lasting
+    /// reason when unpriced, past the floor or the plan's fee, or when the withdrawable leaves less
+    /// than the floor.
     async fn aster_withdrawal(
         &self,
         move_id: MoveId,
@@ -1039,10 +1050,11 @@ impl MoveRun<'_> {
     ) -> Result<std::result::Result<(U256, U256), &'static str>> {
         let id = client_id(format!("{move_id}.w"))?;
         if let Some((out, max_fee)) = super::withdraw::journalled(self.session, &id).await? {
-            // Signed once: that withdrawal, never another.
+            // Signed once: that withdrawal, never another. Less than the part when the
+            // withdrawable capped it, possibly lower on a run deciding again after one that
+            // stopped before signing.
             let fee = max_fee.map_or(U256::ZERO, Amount::get);
-            let signed = out.get().checked_add(fee).filter(|signed| *signed <= amount);
-            if signed.is_none_or(|signed| amount - signed >= aster_withdrawal_step()) {
+            if out.get().checked_add(fee).is_none_or(|signed| signed > amount) {
                 return Err(changed(details::MOVE_PLAN).into());
             }
             return Ok(Ok((out.get(), fee)));
@@ -1055,8 +1067,11 @@ impl MoveRun<'_> {
             return Ok(Err("withdrawal_refused"));
         };
         let fee = bsc.fee.get();
-        let out = amount.saturating_sub(fee);
-        let out = out - out % aster_withdrawal_step();
+        let net = |amount: U256| {
+            let out = amount.saturating_sub(fee);
+            out - out % aster_withdrawal_step()
+        };
+        let out = net(amount);
         if out.is_zero() {
             return Ok(Err(BridgeUnavailable::BelowMinimum.as_str()));
         }
@@ -1071,7 +1086,10 @@ impl MoveRun<'_> {
         if out / scale < floor || priced.is_some_and(|priced| fee > priced) {
             return Ok(Err(BridgeUnavailable::Slippage.as_str()));
         }
-        if out + fee > bsc.withdrawable.get() {
+        // Aster pays LaMarge's makers in whole millionths, each rounded up, so it may hold less
+        // than the part the plan counts.
+        let out = out.min(net(bsc.withdrawable.get()));
+        if out.is_zero() || out / scale < floor {
             return Ok(Err("withdrawal_refused"));
         }
         Ok(Ok((out, fee)))

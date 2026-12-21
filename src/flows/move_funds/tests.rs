@@ -1325,7 +1325,10 @@ async fn aster_moving(
     withdrawal: Option<Vec<ResponseTemplate>>,
 ) -> Scenario {
     let ends = (json!({"venue": "aster"}), json!({"venue": "hyperliquid"}));
-    let s = Scenario::new(ends, (amount, 9_800_000), plan, "arbitrum_to_hyperliquid", None).await;
+    let mut s =
+        Scenario::new(ends, (amount, 9_800_000), plan, "arbitrum_to_hyperliquid", None).await;
+    // Waits long enough for an arrival shown at once, however slow the machine.
+    s.request = s.request.clone().arrival_timeout(Duration::from_secs(10));
     let me = s.harness.address();
     let chains = json!({"venue": "aster", "chains": [{"chain_id": 56, "name": "BSC",
         "withdrawable": withdrawable.to_string(), "fee": fee.to_string()}]});
@@ -1381,6 +1384,64 @@ async fn aster_moving(
     s
 }
 
+/// LaMarge's part of an Aster move to Hyperliquid, `fills` USDT base units its makers took: its
+/// route, and the transfer and take that paid them, as the server shows them.
+async fn aster_makers(s: &Scenario, fills: &[u64]) -> Value {
+    let budget: u64 = fills.iter().sum();
+    let mut take = fixture("take_preparation");
+    take["to_sign"] = json!([]);
+    let paid = take["take"]["fills"][0].clone();
+    take["take"]["fills"] = fills
+        .iter()
+        .map(|amount| {
+            let mut fill = paid.clone();
+            (fill["from_venue"], fill["to_venue"], fill["amount_in"]) =
+                (json!("aster"), json!("hyperliquid"), json!(amount.to_string()));
+            fill
+        })
+        .collect();
+    let take_id = take["take"]["id"].clone();
+    s.harness
+        .mount("GET", &format!("/v1/takes/{}", take_id.as_str().unwrap()), vec![ok(take)])
+        .await;
+    let intent = Arc::new(Mutex::new(Value::Null));
+    let created = Arc::clone(&intent);
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/transfers"))
+        .respond_with(move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let mut row = json!({
+                "id": T1, "client_take_id": format!("transfer:{T1}"), "funding": "venue",
+                "destination": "venue", "from_chain_id": deployments::ASTER.id,
+                "to_chain_id": deployments::chain(&VenueId::Hyperliquid).unwrap().id,
+                "withdrawal_preparation": null, "withdrawal": null, "funding_plan": null,
+                "funding_plan_error": null, "take_id": take_id, "take_final": true,
+                "previous_transfer_id": null, "continuable": null, "cancelled_at": null,
+                "created_at": time(0), "grouped": null,
+            });
+            // The transfer as asked.
+            for (field, value) in body.as_object().unwrap() {
+                row[field] = value.clone();
+            }
+            *created.lock().unwrap() = row.clone();
+            ok(row)
+        })
+        .mount(&s.harness.server)
+        .await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path(format!("/v1/transfers/{T1}")))
+        .respond_with(move |_: &Request| ok(intent.lock().unwrap().clone()))
+        .mount(&s.harness.server)
+        .await;
+    let out = (budget / 10u64.pow(12)).to_string();
+    let leg = json!({"from": "aster", "to": "hyperliquid", "amount_in": budget.to_string(),
+                     "amount_out": out, "parts": fills.len(), "taker_fee": "0", "taker_fee_bps": 0});
+    json!({"budget": budget.to_string(), "eta_seconds": 60, "route": {
+        "from": "aster", "to": "hyperliquid", "amount_in": budget.to_string(), "amount_out": out,
+        "capped": false, "destination": "venue", "minimum_received": null, "legs": [leg],
+    }})
+}
+
 #[tokio::test]
 async fn an_aster_origin_withdraws_the_part_less_its_fee_and_bridges_it_with_that_fee() {
     let s = aster(ASTER_FEE, u64::MAX).await;
@@ -1429,12 +1490,118 @@ async fn an_aster_part_finer_than_a_millionth_is_withdrawn_in_whole_millionths()
     assert_eq!(bridge["amount_in"], json!(out.to_string()));
 }
 
+/// What a run resuming the move leaves unallocated of `external` on its Aster path, and why: no
+/// bridge from BSC passes these tests (no vector holds one), and its refusal would say
+/// `left_in_wallet` instead.
+async fn aster_rest(s: &Scenario, external: u64) -> (U256, Option<String>) {
+    let session = s.harness.session_with(s.journal.clone()).await;
+    let run = MoveRun { session: &session, request: &s.request, sender: None };
+    let plan = session.move_plan(&s.request).await.unwrap();
+    let mut unplaced = Unplaced { amount: U256::ZERO, reason: None };
+    let id = MOVE.parse().unwrap();
+    let withdrawn = run.withdrawn(id, &plan, None, U256::from(external), &mut unplaced).await;
+    assert!(withdrawn.unwrap().is_ok());
+    (unplaced.amount, unplaced.reason)
+}
+
+#[tokio::test]
+async fn a_whole_aster_balance_whose_makers_payments_rounded_up_is_withdrawn_within_its_limit() {
+    // Aster pays each maker's 1.0000003 USDT as 1.000001: it lets go of less than the part the
+    // plan counts.
+    let (maker, paid) = (10u64.pow(18) + 300_000_000_000, 10u64.pow(18) + 10u64.pow(12));
+    for (balance, fills, withdrawable) in [
+        // Two fills on a balance in whole millionths: 0.6 µ counted, 2 µ paid.
+        (TEN_USDT, vec![maker, maker], TEN_USDT - 2 * paid),
+        // One fill on a balance with eight decimals, 10.0000005: Aster shows what is left in whole
+        // millionths.
+        (TEN_USDT + 500_000_000_000, vec![maker], TEN_USDT - paid),
+    ] {
+        let share = balance - fills.iter().sum::<u64>();
+        let mut plan = quote(None, Some(share), 0, None);
+        plan["bridge"]["fees"]["origin"] = json!("110000");
+        let s = aster_moving(balance, Value::Null, ASTER_FEE, withdrawable, None).await;
+        plan["lamarge"] = aster_makers(&s, &fills).await;
+        plan["lamarge_unavailable"] = Value::Null;
+        let out = withdrawable - ASTER_FEE;
+        s.edit(|api| {
+            api.quote = plan;
+            api.arrival = Some(arrival("arrived", out, ASTER_FEE));
+            api.refusals = vec![api_error(422, "SLIPPAGE")];
+        });
+        closed(s.run().await);
+        let [prepared] =
+            s.harness.bodies("POST", "/v1/withdrawals/prepare").await.try_into().unwrap();
+        assert_eq!(prepared["amount"], json!(out.to_string()));
+        let route = format!("/v1/moves/{MOVE}/bridges");
+        let [bridge] = s.harness.bodies("POST", &route).await.try_into().unwrap();
+        assert_eq!(
+            (&bridge["amount_in"], &bridge["origin_fee"]),
+            (&json!(out.to_string()), &json!(ASTER_FEE.to_string()))
+        );
+        // The bridge refused, what arrived stays in the wallet: unallocated with the rest.
+        assert_eq!(s.closed().unwrap(), closing(share, "left_in_wallet"));
+        // What Aster kept is refused, never LaMarge's, on any later run as well.
+        let rest = U256::from(share - withdrawable);
+        assert_eq!(aster_rest(&s, share).await, (rest, Some("withdrawal_refused".into())));
+    }
+}
+
+#[tokio::test]
+async fn a_run_resuming_after_one_that_stopped_before_signing_withdraws_what_aster_lets_go_now() {
+    let conflict = |route: &str, message: &str| {
+        let error =
+            json!({"error": {"code": "STATE_CONFLICT", "message": message, "retryable": false}});
+        Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path(route))
+            .respond_with(ResponseTemplate::new(409).set_body_json(error))
+            .up_to_n_times(1)
+            .with_priority(1)
+    };
+    let s = aster(ASTER_FEE, 9_995_000_000_000_000_000).await;
+    // The part is counted, then the withdrawal is refused for now, before anything is signed.
+    conflict("/v1/withdrawals/prepare", "an earlier transfer must be resolved first")
+        .mount(&s.harness.server)
+        .await;
+    assert!(s.run().await.is_err());
+    // Aster lets go of less meanwhile: the next run signs 9.884998, less than the first one
+    // decided, and stops before the server records it.
+    let withdrawable = 9_994_998_000_000_000_000u64;
+    let chains = json!({"venue": "aster", "chains": [{"chain_id": 56, "name": "BSC",
+        "withdrawable": withdrawable.to_string(), "fee": ASTER_FEE.to_string()}]});
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/withdrawals/chains"))
+        .respond_with(ok(chains))
+        .with_priority(1)
+        .mount(&s.harness.server)
+        .await;
+    conflict("/v1/withdrawals", "an earlier transfer is being sent").mount(&s.harness.server).await;
+    assert!(s.run().await.is_err());
+    let out = withdrawable - ASTER_FEE;
+    s.edit(|api| {
+        api.arrival = Some(arrival("arrived", out, ASTER_FEE));
+        api.refusals = vec![api_error(422, "SLIPPAGE")];
+    });
+    // Every later run sends that signed withdrawal.
+    closed(s.run().await);
+    let prepared = s.harness.bodies("POST", "/v1/withdrawals/prepare").await;
+    assert_eq!(prepared.last().unwrap()["amount"], json!(out.to_string()));
+    assert_eq!(s.count("POST", "/v1/withdrawals").await, 2);
+    let route = format!("/v1/moves/{MOVE}/bridges");
+    let [bridge] = s.harness.bodies("POST", &route).await.try_into().unwrap();
+    assert_eq!(bridge["amount_in"], json!(out.to_string()));
+    assert_eq!(s.closed().unwrap(), closing(TEN_USDT, "left_in_wallet"));
+    // The whole part stayed counted: what Aster kept is refused, never LaMarge's.
+    let rest = U256::from(TEN_USDT - withdrawable);
+    assert_eq!(aster_rest(&s, TEN_USDT).await, (rest, Some("withdrawal_refused".into())));
+}
+
 #[tokio::test]
 async fn asters_fee_above_the_plan_or_a_short_limit_withdraws_nothing() {
     for (fee, withdrawable, reason) in [
         (ASTER_FEE + 10u64.pow(16), u64::MAX, "slippage"),
         (TEN_USDT, u64::MAX, "below_minimum"),
-        (ASTER_FEE, TEN_USDT - 1, "withdrawal_refused"),
+        // 9.9 USDT withdrawable, 9.79 less the fee: short of the 9.8 floor.
+        (ASTER_FEE, TEN_USDT / 100 * 99, "withdrawal_refused"),
     ] {
         let s = aster(fee, withdrawable).await;
         closed(s.run().await);
@@ -1457,7 +1624,8 @@ async fn an_aster_origin_with_no_bridge_priced_withdraws_nothing() {
 
 #[tokio::test]
 async fn an_aster_bridge_waits_for_its_withdrawals_own_arrival() {
-    let s = aster(ASTER_FEE, u64::MAX).await;
+    let mut s = aster(ASTER_FEE, u64::MAX).await;
+    s.request = s.request.clone().arrival_timeout(Duration::from_millis(50));
     s.edit(|api| api.arrival = Some(arrival("waiting", TEN_USDT - ASTER_FEE, ASTER_FEE)));
     assert_eq!(waiting(s.run().await), MoveWait::Withdrawal);
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
@@ -1511,10 +1679,7 @@ async fn an_aster_withdrawal_recorded_meanwhile_is_only_followed() {
     plan["bridge"]["fees"]["origin"] = json!("110000");
     let answers =
         vec![withdrawal_refused("withdrawal_recorded"), api_error(400, "WITHDRAWAL_EXPIRED")];
-    let mut s = aster_planned(plan, ASTER_FEE, u64::MAX, Some(answers)).await;
-    // Waits long enough for the recorded withdrawal however slow the machine: it ends once it
-    // arrived.
-    s.request = s.request.clone().arrival_timeout(Duration::from_secs(10));
+    let s = aster_planned(plan, ASTER_FEE, u64::MAX, Some(answers)).await;
     let waiting = arrival("waiting", TEN_USDT - ASTER_FEE, ASTER_FEE);
     s.edit(|api| {
         api.arrivals_before = vec![waiting; 5];

@@ -4,6 +4,12 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-22
+
+### Fixed
+
+- `move_funds` from Aster withdraws at most what Aster's BSC chain shows withdrawable. Aster pays each of LaMarge's makers in whole millionths of USDT, rounded up, so what a move of a whole Aster balance leaves after its makers could exceed what Aster still lets go by a few millionths, the more so when its `amount_in` kept the balance's decimals past the sixth: the whole part was refused, unallocated as `withdrawal_refused`, and stayed on Aster. The withdrawal is now the part, at most the withdrawable, less Aster's fee, floored to a millionth; what it and the fee leave of the part, a millionth or more, is unallocated as `withdrawal_refused`. A run resuming one that stopped before signing decides again and sends what it signs on every later run. A resumed run gives that rest, and a sub-millionth remainder, the first run's reason: it said `lamarge_unpaid`. A withdrawable that leaves less than the part's floor still withdraws nothing.
+
 ## [0.10.5] - 2026-12-21
 
 ### Added
