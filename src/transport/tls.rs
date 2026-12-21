@@ -1,5 +1,5 @@
-//! TLS: one rustls configuration with an explicit crypto provider and the platform verifier,
-//! shared by HTTP and the event WebSocket. The process-wide default provider is never touched.
+//! One rustls configuration with an explicit crypto provider and the platform verifier, for HTTP
+//! and the WebSocket. The process-wide default provider is never touched.
 
 #[cfg(not(any(feature = "aws-lc-rs", feature = "ring")))]
 compile_error!("enable feature `aws-lc-rs` or `ring`");

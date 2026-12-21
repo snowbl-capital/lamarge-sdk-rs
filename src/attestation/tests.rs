@@ -135,7 +135,6 @@ fn attested(terms: &Value, destination: Destination) -> Attested {
     }
 }
 
-/// "hashes the statements as the server signs them".
 #[test]
 fn statements_hash_as_the_server_signs_them() {
     let digest = B256::repeat_byte(0x07);
@@ -153,7 +152,6 @@ fn statements_hash_as_the_server_signs_them() {
     );
 }
 
-/// "returns a take's terms for the request it attests".
 #[test]
 fn a_takes_terms_are_returned_for_the_request_it_attests() {
     let attestation =
@@ -161,7 +159,6 @@ fn a_takes_terms_are_returned_for_the_request_it_attests() {
     assert_eq!(verify(&attestation), Ok(attested(&terms_json(), Destination::Venue)));
 }
 
-/// "returns a wallet take's terms with its destination, never read as a venue take's".
 #[test]
 fn a_wallet_takes_terms_are_never_read_as_a_venue_takes() {
     let mut terms = wallet_terms_json();
@@ -194,7 +191,6 @@ fn a_wallet_takes_terms_are_never_read_as_a_venue_takes() {
     );
 }
 
-/// "refuses terms, requests, signers and keys it does not attest".
 #[test]
 fn terms_requests_signers_and_keys_not_attested_are_refused() {
     let signature = sign_take(digest(), &terms_json());
@@ -230,7 +226,6 @@ fn terms_requests_signers_and_keys_not_attested_are_refused() {
     }
 }
 
-/// "never reads a take's request as a setup step, nor a setup step's as a take".
 #[test]
 fn a_takes_request_is_never_a_setup_steps() {
     refused(&json!({"signature": sign_take(digest(), &terms_json())}), "another key signed it");
@@ -238,7 +233,6 @@ fn a_takes_request_is_never_a_setup_steps() {
     refused(&json!({"signature": setup, "terms": terms_json()}), "another key signed it");
 }
 
-/// "attests a setup step's `personal_sign` text".
 #[test]
 fn a_setup_steps_text_is_attested() {
     let request = SignRequest::Message("Register Lighter Account\n\npubkey: 0x…\n".to_owned());
@@ -246,7 +240,6 @@ fn a_setup_steps_text_is_attested() {
     assert_eq!(verify_at(&json!({"signature": signature}), &request, now()), Ok(Attested::Setup));
 }
 
-/// "refuses a request that is both a message and typed data, or neither".
 #[test]
 fn a_request_both_or_neither_is_refused() {
     let SignRequest::TypedData(typed) = request() else { unreachable!() };
@@ -267,7 +260,6 @@ fn a_request_both_or_neither_is_refused() {
     }
 }
 
-/// "refuses malformed and malleated signatures and unknown fields".
 #[test]
 fn malformed_and_malleated_signatures_and_unknown_fields_are_refused() {
     let signature = sign_take(digest(), &terms_json());
@@ -304,8 +296,6 @@ fn malformed_and_malleated_signatures_and_unknown_fields_are_refused() {
     refused(&json!({"signature": signature, "terms": padded}), "amount");
 }
 
-/// A wallet hashes the domain under the declared `EIP712Domain`: it must be the one `domain`
-/// gives, or the wallet signs a domain LaMarge never attested.
 #[test]
 fn a_declared_domain_type_must_be_the_domains_own() {
     let SignRequest::TypedData(typed) = request() else { unreachable!() };

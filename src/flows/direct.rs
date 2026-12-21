@@ -1,21 +1,18 @@
-//! Direct operations its owner sends itself, without quotes or makers: a deposit from the owner's
-//! wallet into an escrow venue's account (Polygon's native USDC converted into pUSD by the escrow
-//! on its way into Polymarket), or a GMX withdrawal by the owner's own `transferOut`.
+//! Direct operations the owner sends itself: a wallet deposit into an escrow venue, or a GMX
+//! withdrawal by its own `transferOut`.
 //!
-//! Journalled under the request's `client_operation_id`: created or found again by it, checked
-//! against the request and the pins, its calldata rebuilt from those terms alone, fenced before
-//! the host is asked, and never asked again while its outcome is unknown. A deposit the sender
-//! did not send is asked again under its same nonce; a GMX withdrawal, which has no nonce, only
-//! by its first fenced prompt.
+//! Journalled, checked against the request and the pins, calldata rebuilt from the terms, fenced
+//! before the host is asked.
 
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, U256};
 use serde::{Deserialize, Serialize};
 use tracing::Instrument as _;
 use uuid::Uuid;
 
 use super::{
-    conversion::{APPROVE, DEADLINE_WINDOW_SECONDS, check_conversion_capability},
-    records,
+    Asked,
+    conversion::{DEADLINE_WINDOW_SECONDS, approve_data, check_conversion_capability},
+    records, status,
 };
 use crate::{
     Error, Result, SendError, SendStatus, Session, Transaction, TransactionSender,
@@ -47,8 +44,7 @@ const FUNDS_AGE_MS: i64 = 120_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DirectOutcome {
-    /// The operation as last read: confirmed, failed and expired are final; prepared or pending,
-    /// run the same request again later.
+    /// The operation as last read; run the same request again unless it is final.
     Operation(Box<DirectOperation>),
     /// Nothing failed: run the same request again later.
     Waiting(DirectWait),
@@ -58,14 +54,12 @@ pub enum DirectOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DirectWait {
-    /// The escrow's allowance does not show the `approve` asked yet, sent or of unknown outcome.
+    /// The allowance does not show the `approve` asked yet.
     Approval,
-    /// The sender sent nothing (the owner declined, a signature timed out, gas was missing). A
-    /// deposit is asked again by the next run, under its same nonce; a GMX withdrawal, which has
-    /// no nonce, is never asked again: it is released once it expires.
+    /// The sender sent nothing. A deposit is asked again under its nonce; a GMX withdrawal never
+    /// is, and is released once it expires.
     NotSent,
-    /// The sender's outcome is unknown: nothing is asked again until
-    /// [`TransactionSender::status`] says it was not sent.
+    /// Outcome unknown: never asked again until [`TransactionSender::status`] says not sent.
     Unknown,
 }
 
@@ -78,44 +72,26 @@ struct Identity {
     escrow: Address,
 }
 
-/// A transaction asked of the sender: journalled before the fence, `fenced` once this store holds
-/// it, with its hash once returned, `unsent` once the sender said it sent nothing.
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
-struct Asked {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    hash: Option<B256>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    unsent: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    fenced: bool,
-}
-
 /// Final: nothing more moves.
 fn is_final(state: &DirectState) -> bool {
     matches!(state, DirectState::Confirmed | DirectState::Failed | DirectState::Expired)
 }
 
 impl Session {
-    /// Runs the direct operation `request` ([`DirectRequest::deposit`],
-    /// [`DirectRequest::gmx_withdrawal`]) from the session's own address, its transactions sent
-    /// through `sender`: records it (idempotent by `client_operation_id`), checks it against the
-    /// request and the pinned deployment, reads the venue's direct capability (and Polygon's
-    /// conversion for native USDC) and the owner's funds fresh, then asks an `approve` when the
-    /// escrow's allowance is short, and the deposit or `transferOut` itself, rebuilt from the
-    /// terms alone.
+    /// Runs the direct operation `request` from the session's address through `sender`: records and
+    /// checks it, reads the owner's funds fresh, then asks an `approve` if short and the call,
+    /// rebuilt from the terms.
     ///
-    /// Persist the request and run it again to resume: each transaction is journalled before it
-    /// is asked, under a stable [`Transaction::id`], and the operation is fenced on LaMarge before
-    /// its owner is asked, so a lost answer never asks again, on this device or another.
+    /// Persist the request and run it again to resume: each transaction is journalled and fenced
+    /// before it is asked, so a lost answer is never asked again, on any device.
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`] before any request when the request's owner is not the
-    ///   session's address, or the journal holds another request under its id.
-    /// - `Verification(..)` when the operation is answered with other terms than the request's,
-    ///   another identity than the one first journalled, or off the pins; when the venue's
-    ///   direct capability or Polygon's conversion is missing or differs, the deadline is out of
-    ///   its window, or the funds read are stale or short.
+    /// - [`Error::InvalidRequest`] before any request when the owner is not the session's address,
+    ///   or the journal holds another request under its id.
+    /// - `Verification(..)` when the operation differs from the request, the journal or the pins, a
+    ///   capability is missing or differs, the deadline is out of its window, or the funds read are
+    ///   stale or short.
     pub async fn direct_transfer(
         &self,
         request: &DirectRequest,
@@ -129,7 +105,7 @@ impl Session {
     }
 }
 
-/// Runs `request`: see the module. Without a sender, only follows what was already sent.
+/// Without a sender, only follows what was already sent.
 #[expect(clippy::too_many_lines, reason = "the TypeScript directTransfer(), step by step")]
 pub(super) async fn run(
     session: &Session,
@@ -138,9 +114,7 @@ pub(super) async fn run(
 ) -> Result<DirectOutcome> {
     request.validate()?;
     if request.owner != session.address() {
-        return Err(Error::InvalidRequest(
-            "a direct operation of the session's own address".into(),
-        ));
+        return Err(Error::InvalidRequest("direct payer differs from signer".into()));
     }
     let journal = session.journal();
     let key = |record: &str| {
@@ -181,7 +155,6 @@ pub(super) async fn run(
     let step = request.kind.as_str();
     let mut sent = records::load::<Asked>(journal, &sent_key).await?;
     if let Some(asked) = &mut sent {
-        // Fenced by this store with no answer recorded: only the sender knows whether it went.
         if asked.fenced && asked.hash.is_none() && !asked.unsent {
             match status(sender, &transaction_id(identity.id, step)).await {
                 SendStatus::Sent(hash) => asked.hash = Some(hash),
@@ -200,8 +173,7 @@ pub(super) async fn run(
     if is_final(&operation.state) {
         return Ok(DirectOutcome::Operation(Box::new(operation)));
     }
-    // A deposit the sender did not send may be asked again: its nonce lands it once at most. A
-    // GMX withdrawal has none; only its first fenced prompt may send it.
+    // A deposit's nonce lands it once at most, so it may be asked again.
     let retry = request.kind == DirectKind::Deposit
         && sent.is_some_and(|asked| asked.unsent && asked.hash.is_none());
     if !retry && (operation.state != DirectState::Prepared || sent.is_some()) {
@@ -243,8 +215,7 @@ pub(super) async fn run(
         }
     }
 
-    // Journalled, then fenced, before the prompt: a lost fence answer never prompts again. A
-    // deposit asked again was fenced by its first prompt.
+    // A lost fence answer never prompts again.
     let fenced = Asked { fenced: true, ..Asked::default() };
     if !retry {
         records::save(journal, &sent_key, &Asked::default(), false).await?;
@@ -276,8 +247,7 @@ pub(super) async fn run(
     Ok(DirectOutcome::Operation(Box::new(read().await?)))
 }
 
-/// The operation is the request's, on the pinned deployment of the session's environment, sent
-/// by the session's address; a confirmed one received at least its floor.
+/// On the pinned deployment, sent by the session's address; a confirmed one received its floor.
 fn check(session: &Session, operation: &DirectOperation, request: &DirectRequest) -> Result<()> {
     let chain = deployments::chain(&request.venue).ok_or(unsupported(details::VENUE))?;
     let pinned = deployments::escrow(chain.id, session.escrow_environment());
@@ -308,8 +278,6 @@ fn check(session: &Session, operation: &DirectOperation, request: &DirectRequest
     Ok(())
 }
 
-/// `venue`'s chain as the API lists it enabled, checked against the pins and the session's
-/// environment.
 async fn enabled_chain(session: &Session, venue: &VenueId) -> Result<EscrowChain> {
     let venues = session.client().market().venues().await?;
     let chain = venues
@@ -323,7 +291,6 @@ async fn enabled_chain(session: &Session, venue: &VenueId) -> Result<EscrowChain
     Ok(chain)
 }
 
-/// A fresh read of the owner's funds in the request's token toward the escrow, covering it.
 fn check_funds(
     session: &Session,
     funds: &BridgeFunding,
@@ -347,8 +314,8 @@ struct Approval {
     key: String,
 }
 
-/// The escrow's allowance, asked once: an `approve` sent or of unknown outcome is waited for
-/// until the allowance shows it; one not sent is asked again. `None` once sent by this run.
+/// An `approve` sent or of unknown outcome is waited for, one not sent asked again. `None` once
+/// sent by this run.
 async fn approve(
     session: &Session,
     sender: &dyn TransactionSender,
@@ -397,20 +364,12 @@ async fn approve(
 }
 
 /// `approve(spender, amount)`.
-fn approve_data(spender: Address, amount: Amount) -> Vec<u8> {
-    let mut data = APPROVE.to_vec();
-    data.extend_from_slice(&address_word(spender));
-    data.extend_from_slice(&amount.get().to_be_bytes::<32>());
-    data
-}
-
 fn address_word(address: Address) -> [u8; 32] {
     let mut word = [0; 32];
     word[12..].copy_from_slice(address.as_slice());
     word
 }
 
-/// What the operation's owner calls: the escrow for a deposit, GMX's router for a withdrawal.
 fn target(operation: &DirectOperation) -> Address {
     match operation.kind {
         DirectKind::Withdrawal => gmx::TRANSFER_ROUTER,
@@ -418,8 +377,7 @@ fn target(operation: &DirectOperation) -> Address {
     }
 }
 
-/// The owner-sent call, rebuilt from the operation's terms: no calldata the API supplies is
-/// sent. A withdrawal is only GMX's, to its owner's own address.
+/// Rebuilt from the operation's terms, never from API calldata.
 fn calldata(operation: &DirectOperation) -> Result<Vec<u8>> {
     match operation.kind {
         DirectKind::Withdrawal
@@ -441,8 +399,7 @@ fn calldata(operation: &DirectOperation) -> Result<Vec<u8>> {
     }
 }
 
-/// A direct or conversion deadline, in seconds: after `now`, at most the server's 30 minutes and
-/// 15 seconds of skew later.
+/// After `now`, at most the server's 30 minutes plus 15 s of skew later.
 fn in_window(deadline: U256, now: i64) -> bool {
     let Ok(now) = u64::try_from(now) else { return false };
     let latest = now.saturating_add(DEADLINE_WINDOW_SECONDS.unsigned_abs());
@@ -452,14 +409,6 @@ fn in_window(deadline: U256, now: i64) -> bool {
 /// The stable id of the operation's `step` transaction: `withdrawal`, `deposit` or `approve`.
 fn transaction_id(id: Uuid, step: &str) -> String {
     format!("lamarge.direct.{id}.{step}")
-}
-
-/// What the sender knows of `id`; without a sender or a lookup, nothing.
-async fn status(sender: Option<&dyn TransactionSender>, id: &str) -> SendStatus {
-    match sender {
-        Some(sender) => sender.status(id).await.unwrap_or(SendStatus::Unknown),
-        None => SendStatus::Unknown,
-    }
 }
 
 #[cfg(test)]

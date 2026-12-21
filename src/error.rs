@@ -86,8 +86,7 @@ pub enum Error {
     /// Another client fenced this bridge's deposit first: never send it from here.
     #[error("another client holds bridge {0}'s deposit: do not send")]
     DepositFenced(BridgeId),
-    /// A grouped route was not committed: it is aborted, no payment of it in force, its first
-    /// take still prepared to sign alone. Review the route before trying again.
+    /// A grouped route was not committed: it is aborted, its first take still signable alone.
     #[error("route of transfer {transfer} not committed: {reason}")]
     RouteNotCommitted {
         /// The route's first transfer.
@@ -97,9 +96,8 @@ pub enum Error {
         /// The deadline it had, when known.
         commit_by: Option<chrono::DateTime<chrono::Utc>>,
     },
-    /// The request sends transactions from the session's address (a Polygon conversion): run
-    /// it with a [`TransactionSender`](crate::TransactionSender). Nothing was asked of the
-    /// server.
+    /// The request sends transactions from the session's address: run it with a
+    /// [`TransactionSender`](crate::TransactionSender). Nothing was sent.
     #[error("a transaction sender is required")]
     TransactionSenderRequired,
     /// A wait ran out; recover by running the same request (same client id) again.
@@ -187,10 +185,8 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    /// Reads a refusal from its answer.
-    ///
-    /// Without the API's error envelope (`{"error":{"code","message",…}}`, as from a proxy), the
-    /// code is `Unknown("")`, the message `HTTP <status>`, and only a 429 or 5xx is retryable.
+    /// Without the API's error envelope the code is `Unknown("")`, the message `HTTP <status>`, and
+    /// only a 429 or 5xx is retryable.
     pub(crate) fn from_answer(
         status: u16,
         body: &[u8],
@@ -389,7 +385,6 @@ enum TransportKind {
 
 impl TransportError {
     pub(crate) fn http(error: reqwest::Error) -> Self {
-        // reqwest's error carries the URL; a URL never holds a secret here, but keep it short.
         Self(TransportKind::Http(error.without_url()))
     }
 
@@ -428,10 +423,8 @@ impl TransportError {
     }
 }
 
-/// An answer that could not be read as the expected shape.
-///
-/// For operations whose answers carry secrets (sign-in verification, credential creation and
-/// rotation) it keeps only the status, the request id and the position of the failure.
+/// An answer that could not be read as the expected shape. For answers carrying secrets it keeps
+/// only the status, request id and failure position.
 #[derive(Debug)]
 pub struct DecodeError {
     status: Option<u16>,
@@ -451,8 +444,7 @@ enum DecodeDetail {
 const EXCERPT_BYTES: usize = 1024;
 
 impl DecodeError {
-    /// A body that is not the expected JSON. `secret`: the body may hold a secret, so neither
-    /// the excerpt nor serde's message (which quotes values) is kept.
+    /// `secret`: keep neither the excerpt nor serde's message, which quotes values.
     pub(crate) fn json(
         status: Option<u16>,
         request_id: Option<String>,
@@ -615,8 +607,8 @@ impl StoreError {
         &self.key
     }
 
-    /// `false`: nothing of this operation was sent by this call. `true`: the operation reached
-    /// the server and only bookkeeping failed; rerun with the same client id, never a new one.
+    /// `false`: nothing was sent by this call. `true`: only bookkeeping failed after the server got
+    /// it; rerun with the same client id.
     pub fn submitted(&self) -> bool {
         self.submitted
     }

@@ -31,8 +31,7 @@ pub struct LinesRequest<'a> {
     pub expected_revision: Revision,
 }
 
-/// The quote identity publishing, its quote signer, its pools as last read, and the maker's
-/// payment recipient on each venue it buys on.
+/// Who publishes the lines.
 #[derive(Debug, Clone, Copy)]
 pub struct LinesAuthority<'a> {
     /// The quote identity publishing.
@@ -45,8 +44,8 @@ pub struct LinesAuthority<'a> {
     pub recipients: &'a BTreeMap<VenueId, Address>,
 }
 
-/// What `stock` base units sold on `supply` at `sell` cost on `paying` bought at `buy`, rounded
-/// up for the maker; `None` for an unpinned venue or beyond `2^256 - 1`.
+/// What `stock` sold on `supply` at `sell` costs on `paying` at `buy`, rounded up for the maker;
+/// `None` for an unpinned venue or on overflow.
 pub fn line_receive(
     stock: U256,
     sell: Price,
@@ -68,12 +67,10 @@ pub fn direct_pair(paying: &VenueId, supply: &VenueId) -> bool {
         && !(deployments::is_venue_settled(paying) && deployments::is_venue_settled(supply))
 }
 
-/// Checks a lines preparation (`POST /v1/quotes/lines/prepare`) and returns one payload per draft,
-/// in draft order. The echoed lines are the caller's, each live pool of the identity with stock
-/// signs exactly the set its line builds (receiving where the caller buys, at the caller's
-/// prices, to the caller's recipients), and only pools without stock are cancelled. Omitting a
-/// receiving venue is allowed; changing a price, stock, minimum or recipient is not. Each payload
-/// is signable until a second before `valid_until`, refused once `now` reaches it.
+/// Checks a lines preparation (`POST /v1/quotes/lines/prepare`) and returns one payload per draft:
+/// each live pool with stock signs exactly the set its line builds; only pools without stock are
+/// cancelled. Omitting a receiving venue is allowed; changing a price, stock, minimum or recipient
+/// is not. Signable until a second before `valid_until`.
 pub fn check_prepared_lines(
     prepared: &QuoteLinesPreparation,
     request: &LinesRequest<'_>,
@@ -182,9 +179,8 @@ fn check_draft(
     check_prepared_quote(draft, pool, &quotes, request.valid_until, line.stock, environment)
 }
 
-/// A draft's terms and its one quote set: `quotes` (built from the draft's own quotes, one each)
-/// exactly, `size` as its budget, valid until `valid_until` and settling an hour and a second
-/// later, at a sequence above the pool's last and at most `2^53 - 1`.
+/// A draft's one quote set: exactly `quotes`, budget `size`, settling an hour and a second after
+/// `valid_until`, its sequence above the pool's last and at most `2^53 - 1`.
 pub fn check_prepared_quote(
     draft: &QuoteLineDraft,
     pool: &Order,
@@ -225,8 +221,7 @@ pub fn check_prepared_quote(
     )
 }
 
-/// Lines by venue: each venue once, a buy price at most its sell price, stock only with a sell
-/// price.
+/// Lines by venue: each once, buy ≤ sell, stock only with a sell price.
 fn lines(lines: &[QuoteLine]) -> Result<BTreeMap<&VenueId, &QuoteLine>, VerificationError> {
     let mut by_venue = BTreeMap::new();
     for line in lines {

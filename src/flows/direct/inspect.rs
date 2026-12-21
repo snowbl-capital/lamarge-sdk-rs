@@ -49,10 +49,9 @@ pub struct DirectInspection {
     pub minimum: Amount,
 }
 
-/// Checks a direct operation's input token and minimum, as both the sender and
-/// [`inspect_direct_transaction`] do: the venue's own token moves whole (`minimum == amount`); a
-/// deposit into Polymarket may instead spend Polygon's native USDC, at least one cent, for at
-/// least its [`conversion_minimum`](crate::flows::conversion_minimum) of pUSD.
+/// Checks a direct operation's token and minimum: the venue's own token moves whole
+/// (`minimum == amount`); a Polymarket deposit may instead spend Polygon's native USDC, at least
+/// one cent, for at least its [`conversion_minimum`](crate::flows::conversion_minimum) of pUSD.
 ///
 /// # Errors
 ///
@@ -93,22 +92,19 @@ pub(super) fn amounts(
     }
 }
 
-/// Reads the call of `data` to `to` on chain `chain_id`, sent by `owner`, and accepts only the
-/// direct calls the SDK builds: an `approve` of a pinned escrow, an escrow deposit crediting
-/// `recipient` (the request's: calldata cannot show an address is a linked account; pass `owner`
-/// for its own account), Polygon's conversion, or GMX's `transferOut`, on HyperEVM, Polygon or
-/// Arbitrum. A deposit's or conversion's deadline must be within the server's window from `now`.
-/// None of them carries a native value, which this check does not see: a caller must refuse a
-/// transaction with a non-zero value itself.
+/// Accepts only the direct calls the SDK builds, read from `data` to `to` on `chain_id` sent by
+/// `owner`: an `approve` of a pinned escrow, an escrow deposit crediting `recipient` (pass
+/// `owner` for its own account), Polygon's conversion, or GMX's `transferOut`. A deposit's or
+/// conversion's deadline must be within the server's window from `now`. The native value is not
+/// seen here: refuse a transaction with a non-zero value yourself.
 ///
 /// A host's [`TransactionSender`](crate::TransactionSender) can check each
-/// [`Transaction`](crate::Transaction) it is asked for with its `chain_id`, `to` and `data`.
+/// [`Transaction`](crate::Transaction) with its `chain_id`, `to` and `data`.
 ///
 /// # Errors
 ///
-/// `Verification(..)` for any other chain, contract, call or encoding, an escrow this release
-/// does not pin, another recipient, amounts [`check_direct_amounts`] refuses, or a deadline out
-/// of its window.
+/// `Verification(..)` for any other chain, contract, call, encoding or recipient, an unpinned
+/// escrow, amounts [`check_direct_amounts`] refuses, or a deadline out of its window.
 pub fn inspect_direct_transaction(
     chain_id: u64,
     to: Address,

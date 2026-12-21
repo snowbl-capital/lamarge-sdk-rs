@@ -1,6 +1,5 @@
-//! Move flow tests, ported from `sdk-ts/src/move.test.ts` and the journalled bridge of
-//! `sdk-ts/src/bridge.test.ts` (each test names its source), on a stateful mock of moves and bridges
-//! over Relay's saved orders, with the transfer flow's mock API behind it.
+//! Move flow tests ported from `sdk-ts/src/move.test.ts` and `bridge.test.ts`, on a stateful mock
+//! of moves and bridges over Relay's saved orders.
 
 use std::sync::{Arc, Mutex};
 
@@ -564,7 +563,6 @@ fn closing(amount: u64, reason: &str) -> Value {
     json!({"unallocated": amount.to_string(), "unallocated_reason": reason})
 }
 
-/// "an endpoint maps to its account's venue, or the escrow venue on its wallet's chain".
 #[test]
 fn an_endpoint_maps_to_its_accounts_venue_or_the_escrow_venue_on_its_wallets_chain() {
     assert_eq!(move_venue(&MoveEndpoint::account(&VenueId::Lighter)), Some(VenueId::Lighter));
@@ -574,7 +572,6 @@ fn an_endpoint_maps_to_its_accounts_venue_or_the_escrow_venue_on_its_wallets_cha
     assert_eq!(move_venue(&MoveEndpoint::wallet(56, Address::ZERO)), None);
 }
 
-/// "to a Polygon wallet, the take's pUSD floor covers the native-USDC floor after the swap bound".
 #[test]
 fn a_wallet_delivery_on_polygon_covers_the_floor_after_the_swap_bound() {
     let part = U256::from(99_950_000u64);
@@ -584,8 +581,6 @@ fn a_wallet_delivery_on_polygon_covers_the_floor_after_the_swap_bound() {
     assert_eq!(delivery_floor(&VenueId::Gmx, U256::from(7u8)).unwrap(), U256::from(7u8));
 }
 
-/// "a move LaMarge cannot take goes whole through the bridge", from `HyperCore`: both payloads
-/// rebuilt from the order and signed by the payer, once.
 #[tokio::test]
 async fn a_move_lamarge_cannot_take_goes_whole_through_a_hypercore_bridge() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -610,8 +605,6 @@ async fn a_move_lamarge_cannot_take_goes_whole_through_a_hypercore_bridge() {
     assert_eq!(s.harness.flow_signatures(), 2);
 }
 
-/// "a send declined after the mapping asks only for the send again"; "stored `HyperCore`
-/// signatures are submitted again, never signed again".
 #[tokio::test]
 async fn a_send_declined_after_the_mapping_asks_only_for_the_send_again() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -639,7 +632,6 @@ async fn a_send_declined_after_the_mapping_asks_only_for_the_send_again() {
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/close")).await, 1);
 }
 
-/// "a wallet bridge approves only when short, fences, then sends and reports its deposit".
 #[tokio::test]
 async fn a_wallet_bridge_approves_when_short_fences_then_sends_and_reports_its_deposit() {
     let s = Scenario::from_wallet(quote(None, Some(HUNDRED), 0, None)).await;
@@ -659,7 +651,6 @@ async fn a_wallet_bridge_approves_when_short_fences_then_sends_and_reports_its_d
     assert_eq!(s.sent().len(), 2, "nothing is sent again");
 }
 
-/// "a deposit whose outcome is unknown is never sent again".
 #[tokio::test]
 async fn a_deposit_of_unknown_outcome_is_never_asked_again() {
     let s = Scenario::from_wallet(quote(None, Some(HUNDRED), 0, None)).await;
@@ -675,8 +666,6 @@ async fn a_deposit_of_unknown_outcome_is_never_asked_again() {
     assert_eq!(bridge["origin_txs"], json!([format!("{HASH:#x}")]));
 }
 
-/// "a CCTP plan burns from the wallet: the messenger approved when short, then the rebuilt burn,
-/// fenced and reported".
 #[tokio::test]
 async fn a_cctp_plan_burns_from_the_wallet_approving_the_messenger_when_short() {
     let mut plan = quote(None, Some(HUNDRED), 0, None);
@@ -708,8 +697,6 @@ async fn a_cctp_plan_burns_from_the_wallet_approving_the_messenger_when_short() 
     assert!(tampered.sent().is_empty());
 }
 
-/// "a burn reported to a bridge read failed is never taken as debiting nothing: the move waits,
-/// its part counted, no other bridge made".
 #[tokio::test]
 async fn a_burn_reported_to_a_bridge_read_failed_is_never_taken_as_debiting_nothing() {
     let mut plan = quote(None, Some(HUNDRED), 0, None);
@@ -730,8 +717,6 @@ async fn a_burn_reported_to_a_bridge_read_failed_is_never_taken_as_debiting_noth
     }
 }
 
-/// "a burn journalled but never reported is reported first when the move resumes: no second
-/// burn, whatever state its bridge shows".
 #[tokio::test]
 async fn a_burn_journalled_but_never_reported_is_reported_first_when_the_move_resumes() {
     let mut plan = quote(None, Some(HUNDRED), 0, None);
@@ -758,7 +743,6 @@ async fn a_burn_journalled_but_never_reported_is_reported_first_when_the_move_re
     assert_eq!((parts.as_array().unwrap().len(), &parts[0]["released"]), (1, &Value::Null));
 }
 
-/// "a burn that reverted frees its part: the move bridges it again and closes".
 #[tokio::test]
 async fn a_burn_that_reverted_frees_its_part_and_the_move_closes() {
     let mut plan = quote(None, Some(HUNDRED), 0, None);
@@ -779,7 +763,6 @@ async fn a_burn_that_reverted_frees_its_part_and_the_move_closes() {
     assert_eq!(s.closed().unwrap()["unallocated"], "0");
 }
 
-/// "funds not yet in the wallet wait, without sending a deposit that would revert".
 #[tokio::test]
 async fn funds_not_yet_in_the_wallet_wait_before_any_approval_or_fence() {
     let s = Scenario::from_wallet(quote(None, Some(HUNDRED), 0, None)).await;
@@ -791,8 +774,6 @@ async fn funds_not_yet_in_the_wallet_wait_before_any_approval_or_fence() {
     assert!(s.closed().is_none());
 }
 
-/// "a provider that does not answer leaves the move open for a later run; a lasting refusal
-/// closes it".
 #[tokio::test]
 async fn a_provider_that_does_not_answer_leaves_the_move_open_a_lasting_refusal_closes_it() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -805,8 +786,6 @@ async fn a_provider_that_does_not_answer_leaves_the_move_open_a_lasting_refusal_
     assert_eq!(s.harness.flow_signatures(), 0);
 }
 
-/// "what no part carries is closed as unallocated, with its reason", after LaMarge's part: one
-/// take attached to the move, never paid twice.
 #[tokio::test]
 async fn what_no_part_carries_is_closed_as_unallocated_with_its_reason() {
     let quote = quote(Some(one_take()), None, HUNDRED, Some("insufficient_liquidity"));
@@ -826,8 +805,6 @@ async fn what_no_part_carries_is_closed_as_unallocated_with_its_reason() {
     assert_eq!(s.harness.flow_signatures(), 1, "LaMarge is never paid twice");
 }
 
-/// "a bridge the preview could not quote is tried after LaMarge's part"; "a bridge the provider
-/// has no route for leaves the rest unallocated after LaMarge's part".
 #[tokio::test]
 async fn a_bridge_the_preview_could_not_quote_is_tried_after_lamarges_part() {
     let quote = quote(Some(one_take()), None, HUNDRED, Some("provider_unavailable"));
@@ -842,8 +819,6 @@ async fn a_bridge_the_preview_could_not_quote_is_tried_after_lamarges_part() {
     assert_eq!(s.harness.flow_signatures(), 1);
 }
 
-/// "an unpaid LaMarge part is bridged from the wallet its withdrawal reached; nothing more leaves
-/// the origin": a part no book pays, never funded, is cancelled and frees its share.
 #[tokio::test]
 async fn an_unpaid_lamarge_part_frees_its_share_for_the_bridge() {
     let s =
@@ -865,8 +840,6 @@ async fn an_unpaid_lamarge_part_frees_its_share_for_the_bridge() {
     assert_eq!(parts[0]["amount"], "0");
 }
 
-/// From a GMX or Polymarket origin, a freed share the plan priced no bridge for stays there: only
-/// the bridge's share is withdrawn to the wallet.
 #[tokio::test]
 async fn a_freed_share_stays_at_a_withdrawal_origin() {
     let mut take = one_take();
@@ -887,8 +860,6 @@ async fn a_freed_share_stays_at_a_withdrawal_origin() {
     assert_eq!(s.closed().unwrap(), closing(1_000_000, "lamarge_unpaid"));
 }
 
-/// A withdrawal an earlier SDK counted for the whole freed share keeps its amount: never asked
-/// again for less, nor left in the wallet.
 #[tokio::test]
 async fn a_withdrawal_counted_before_keeps_its_amount() {
     let mut take = one_take();
@@ -912,8 +883,6 @@ async fn a_withdrawal_counted_before_keeps_its_amount() {
     assert_eq!(s.closed().unwrap(), json!({"unallocated": "0"}));
 }
 
-/// "from a portfolio-margin Hyperliquid account, a refused LaMarge take leaves its share unallocated,
-/// never bridged from the origin".
 #[tokio::test]
 async fn no_bridge_leaves_a_blocked_origin_its_rest_unallocated() {
     let s = Scenario::hypercore(quote(None, None, HUNDRED, Some("hyperliquid_mode"))).await;
@@ -922,7 +891,6 @@ async fn no_bridge_leaves_a_blocked_origin_its_rest_unallocated() {
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
 }
 
-/// "a Lighter part with no priced fee, or one its fee takes whole, sends nothing".
 #[tokio::test]
 async fn a_lighter_part_with_no_priced_fee_sends_nothing() {
     let ends = (json!({"venue": "lighter"}), json!({"venue": "hyperliquid"}));
@@ -933,8 +901,6 @@ async fn a_lighter_part_with_no_priced_fee_sends_nothing() {
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
 }
 
-/// "concurrent first reads of a move's plan share one quote, and other terms under its id are
-/// refused".
 #[tokio::test]
 async fn concurrent_first_reads_share_one_quote_and_other_terms_are_refused() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -957,7 +923,6 @@ async fn concurrent_first_reads_share_one_quote_and_other_terms_are_refused() {
     assert!(matches!(session.move_plan(&other).await, Err(Error::InvalidRequest(_))));
 }
 
-/// "the first quote's mode is asked once, and the plan keeps the provider it took".
 #[tokio::test]
 async fn the_first_quotes_mode_is_asked_once_and_the_plan_keeps_its_provider() {
     let mut s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -979,8 +944,7 @@ async fn the_first_quotes_mode_is_asked_once_and_the_plan_keeps_its_provider() {
     persisted.as_object_mut().unwrap().remove("mode");
     let old: MoveFundsRequest = serde_json::from_value(persisted).unwrap();
     assert_eq!(old.mode, None);
-    // Without one the crate asks fast: the API keeps the plan from before modes for requests
-    // naming none.
+    // Without one the crate asks fast.
     let fresh = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
     let session = fresh.harness.session_with(fresh.journal.clone()).await;
     session.move_plan(&fresh.request).await.unwrap();
@@ -994,8 +958,6 @@ async fn the_first_quotes_mode_is_asked_once_and_the_plan_keeps_its_provider() {
     assert_eq!(stored.provider, None);
 }
 
-/// "the first quote's mode is asked once, and the plan keeps the provider it took": a provider
-/// this crate cannot check is never asked for.
 #[tokio::test]
 async fn a_provider_the_crate_cannot_check_is_never_asked_for() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -1045,8 +1007,6 @@ async fn a_provider_the_crate_cannot_check_is_never_asked_for() {
     assert!(body.get("provider").is_none());
 }
 
-/// "a move's narrowing names its providers only and is stored with its plan, which a later run
-/// keeps whatever it names; one the SDK cannot carry out is refused".
 #[tokio::test]
 async fn a_moves_narrowing_is_journalled_with_its_plan_which_a_later_run_keeps() {
     use BridgeProvider::{CctpFast, CctpStandard, Relay};
@@ -1085,8 +1045,6 @@ async fn a_moves_narrowing_is_journalled_with_its_plan_which_a_later_run_keeps()
     assert_eq!(bridge["provider"], "relay");
 }
 
-/// "a move planned before narrowings, resumed with one, keeps its plan: its bridge goes through
-/// Relay".
 #[tokio::test]
 async fn a_move_planned_before_narrowings_resumed_with_one_keeps_its_plan() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -1103,8 +1061,6 @@ async fn a_move_planned_before_narrowings_resumed_with_one_keeps_its_plan() {
     assert_eq!(bridge["provider"], "relay");
 }
 
-/// "a move narrowed to LaMarge's makers asks for no bridge: a freed share stays in the wallet,
-/// unallocated with the rest".
 #[tokio::test]
 async fn a_move_narrowed_to_lamarges_makers_asks_for_no_bridge() {
     // As LaMarge plans a mode naming no provider: the makers' part, the rest unallocated.
@@ -1135,8 +1091,6 @@ async fn a_move_narrowed_to_lamarges_makers_asks_for_no_bridge() {
     assert_eq!(session.move_plan(&s.request).await.unwrap().provider, None);
 }
 
-/// "a plan without a provider tries each its narrowing allows in turn, the next only once one
-/// answered it has no route, never asking that one again".
 #[tokio::test]
 async fn a_plan_without_a_provider_tries_each_its_narrowing_allows_in_turn() {
     use BridgeProvider::{CctpFast, Relay};
@@ -1157,7 +1111,6 @@ async fn a_plan_without_a_provider_tries_each_its_narrowing_allows_in_turn() {
     assert_eq!(s.budget().await["parts"], json!([]), "no bridge was created");
 }
 
-/// A quote that does not add up to the move's `amount_in` creates nothing.
 #[tokio::test]
 async fn a_quote_that_does_not_add_up_creates_nothing() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED - 1), 0, None)).await;
@@ -1166,7 +1119,6 @@ async fn a_quote_that_does_not_add_up_creates_nothing() {
     assert_eq!(s.count("POST", "/v1/moves").await, 0);
 }
 
-/// A move answered with other terms goes no further.
 #[tokio::test]
 async fn a_move_answered_with_other_terms_goes_no_further() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -1176,9 +1128,6 @@ async fn a_move_answered_with_other_terms_goes_no_further() {
     assert!(s.bridges().is_empty());
 }
 
-/// "a Polymarket origin withdraws to the signer under the move, then bridges from that wallet",
-/// from GMX: the payer's own `transferOut`, fenced and reported, then a bridge from its Arbitrum
-/// wallet; a later run sends nothing again.
 #[tokio::test]
 async fn a_gmx_origin_sends_its_transfer_out_then_bridges_from_the_wallet() {
     let ends = (json!({"venue": "gmx"}), json!({"venue": "hyperliquid"}));
@@ -1216,9 +1165,6 @@ async fn a_gmx_origin_sends_its_transfer_out_then_bridges_from_the_wallet() {
     assert_eq!(s.sent().len(), 2, "nothing is sent again");
 }
 
-/// "a bridge beyond the move's amount is refused before it is quoted"; "a stuck bridge still
-/// counts against the move's amount": every part counts until it is final with nothing debited,
-/// and a wallet part only within what the move put there.
 #[tokio::test]
 async fn the_budget_counts_every_part_not_final_without_a_debit() {
     let s = Scenario::hypercore(quote(None, Some(HUNDRED), 0, None)).await;
@@ -1239,8 +1185,6 @@ async fn the_budget_counts_every_part_not_final_without_a_debit() {
     budget::reserve(&session, terms, part("w", 5, Source::Wallet)).await.unwrap();
 }
 
-/// "a wallet refusal before broadcast reports the deposit unsent and frees the budget": the run
-/// ends there, the move open; the next run asks once more, through a new bridge.
 #[tokio::test]
 async fn a_deposit_declined_before_broadcast_ends_the_run_and_the_next_asks_once_more() {
     let s = Scenario::from_wallet(quote(None, Some(HUNDRED), 0, None)).await;
@@ -1263,8 +1207,6 @@ async fn a_deposit_declined_before_broadcast_ends_the_run_and_the_next_asks_once
     assert_eq!(s.closed().unwrap(), json!({"unallocated": "0"}));
 }
 
-/// "two stores racing for one deposit: only the store holding the fence sends": one that lost
-/// the fence never prompts, nor says the deposit unsent.
 #[tokio::test]
 async fn a_store_that_lost_the_fence_never_sends_nor_says_unsent() {
     let s = Scenario::from_wallet(quote(None, Some(HUNDRED), 0, None)).await;
@@ -1282,9 +1224,6 @@ async fn a_store_that_lost_the_fence_never_sends_nor_says_unsent() {
     assert_eq!(s.harness.bodies("POST", &route).await, vec![json!({})]);
 }
 
-/// "A GMX withdrawal has no application nonce; only its first fenced prompt may send it": one
-/// declined ends the run and is never asked again; once it expires its part is released and the
-/// rest closed unallocated.
 #[tokio::test]
 async fn a_declined_gmx_withdrawal_is_never_asked_again_and_released_once_expired() {
     let ends = (json!({"venue": "gmx"}), json!({"venue": "hyperliquid"}));
@@ -1302,8 +1241,6 @@ async fn a_declined_gmx_withdrawal_is_never_asked_again_and_released_once_expire
     assert_eq!(s.sent().len(), 1);
 }
 
-/// "an unpaid part whose conversion is still prepared is left to it: the move ends on the error
-/// that stopped it": LaMarge refuses to cancel it until the conversion resolves.
 #[test]
 fn an_unpaid_transfer_still_converting_is_never_cancelled() {
     let mut open = fixture("transfer_page/data/0");
@@ -1364,39 +1301,67 @@ async fn aster_planned(
     withdrawable: u64,
     withdrawal: Option<Vec<ResponseTemplate>>,
 ) -> Scenario {
+    aster_moving(TEN_USDT, plan, fee, withdrawable, withdrawal).await
+}
+
+/// Aster's decimal text of USDT base units, as the server writes a withdrawal's: trailing zeros
+/// dropped.
+fn aster_decimal(units: u64) -> String {
+    let (whole, fraction) = (units / 10u64.pow(18), units % 10u64.pow(18));
+    let fraction = format!("{fraction:018}");
+    match fraction.trim_end_matches('0') {
+        "" => whole.to_string(),
+        fraction => format!("{whole}.{fraction}"),
+    }
+}
+
+/// [`aster_planned`] for a move of `amount` USDT base units: the withdrawal prepared as the
+/// server prepares it, the asked amount with `fee` on top.
+async fn aster_moving(
+    amount: u64,
+    plan: Value,
+    fee: u64,
+    withdrawable: u64,
+    withdrawal: Option<Vec<ResponseTemplate>>,
+) -> Scenario {
     let ends = (json!({"venue": "aster"}), json!({"venue": "hyperliquid"}));
-    let s = Scenario::new(ends, (TEN_USDT, 9_800_000), plan, "arbitrum_to_hyperliquid", None).await;
+    let s = Scenario::new(ends, (amount, 9_800_000), plan, "arbitrum_to_hyperliquid", None).await;
     let me = s.harness.address();
     let chains = json!({"venue": "aster", "chains": [{"chain_id": 56, "name": "BSC",
         "withdrawable": withdrawable.to_string(), "fee": fee.to_string()}]});
     s.harness.mount("GET", "/v1/withdrawals/chains", vec![ok(chains)]).await;
     s.harness.mount("GET", "/v1/balances", vec![ok(json!([balance("aster", me, None)]))]).await;
-    let units = |amount: u64| {
-        format!("{}.{:02}", amount / 10u64.pow(18), amount % 10u64.pow(18) / 10u64.pow(16))
+    let typed = move |asked: u64| {
+        json!({
+            "types": {
+                "EIP712Domain": [
+                    {"name": "name", "type": "string"}, {"name": "version", "type": "string"},
+                    {"name": "chainId", "type": "uint256"}, {"name": "verifyingContract", "type": "address"},
+                ],
+                "Action": [
+                    {"name": "type", "type": "string"}, {"name": "destination", "type": "address"},
+                    {"name": "destination Chain", "type": "string"}, {"name": "token", "type": "string"},
+                    {"name": "amount", "type": "string"}, {"name": "fee", "type": "string"},
+                    {"name": "nonce", "type": "uint256"}, {"name": "aster chain", "type": "string"},
+                ],
+            },
+            "primaryType": "Action",
+            "domain": {"name": "Aster", "version": "1", "chainId": 56, "verifyingContract": Address::ZERO},
+            "message": {
+                "type": "Withdraw", "destination": format!("{me:#x}"), "destination Chain": "BSC",
+                "token": "USDT", "amount": aster_decimal(asked + fee), "fee": aster_decimal(fee),
+                "nonce": (NOW * 1_000_000).to_string(), "aster chain": "Mainnet",
+            },
+        })
     };
-    let typed = json!({
-        "types": {
-            "EIP712Domain": [
-                {"name": "name", "type": "string"}, {"name": "version", "type": "string"},
-                {"name": "chainId", "type": "uint256"}, {"name": "verifyingContract", "type": "address"},
-            ],
-            "Action": [
-                {"name": "type", "type": "string"}, {"name": "destination", "type": "address"},
-                {"name": "destination Chain", "type": "string"}, {"name": "token", "type": "string"},
-                {"name": "amount", "type": "string"}, {"name": "fee", "type": "string"},
-                {"name": "nonce", "type": "uint256"}, {"name": "aster chain", "type": "string"},
-            ],
-        },
-        "primaryType": "Action",
-        "domain": {"name": "Aster", "version": "1", "chainId": 56, "verifyingContract": Address::ZERO},
-        "message": {
-            "type": "Withdraw", "destination": format!("{me:#x}"), "destination Chain": "BSC",
-            "token": "USDT", "amount": units(TEN_USDT), "fee": units(fee),
-            "nonce": (NOW * 1_000_000).to_string(), "aster chain": "Mainnet",
-        },
-    });
-    s.harness
-        .mount("POST", "/v1/withdrawals/prepare", vec![ok(json!({"typed_data": typed}))])
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/withdrawals/prepare"))
+        .respond_with(move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let asked = body["amount"].as_str().unwrap().parse().unwrap();
+            ok(json!({"typed_data": typed(asked)}))
+        })
+        .mount(&s.harness.server)
         .await;
     let mut relayed = fixture("transfer_page/data/0/withdrawal");
     (relayed["venue"], relayed["state"], relayed["from_dex"]) =
@@ -1412,13 +1377,10 @@ async fn aster_planned(
         })
         .mount(&s.harness.server)
         .await;
-    s.edit(|api| api.arrival = Some(arrival("arrived", TEN_USDT - fee, fee)));
+    s.edit(|api| api.arrival = Some(arrival("arrived", amount - fee, fee)));
     s
 }
 
-/// "an Aster origin withdraws the part less Aster's fee to the signer's BSC wallet once, then
-/// bridges it there" and "a bridge refused after Aster's withdrawal leaves the funds in the
-/// signer's wallet, said so".
 #[tokio::test]
 async fn an_aster_origin_withdraws_the_part_less_its_fee_and_bridges_it_with_that_fee() {
     let s = aster(ASTER_FEE, u64::MAX).await;
@@ -1444,8 +1406,29 @@ async fn an_aster_origin_withdraws_the_part_less_its_fee_and_bridges_it_with_tha
     assert!(s.sent().is_empty());
 }
 
-/// "Aster's fee above the plan's or past the floor, or a BSC limit short of the part, withdraws
-/// nothing".
+#[tokio::test]
+async fn an_aster_part_finer_than_a_millionth_is_withdrawn_in_whole_millionths() {
+    // 10.0000123456789 USDT, as what LaMarge's makers leave of a move is: past six decimals.
+    let amount = TEN_USDT + 12_345_678_900_000;
+    let mut plan = quote(None, Some(amount), 0, None);
+    plan["bridge"]["fees"]["origin"] = json!("110000");
+    let s = aster_moving(amount, plan, ASTER_FEE, u64::MAX, None).await;
+    let out = 9_890_012_000_000_000_000u64;
+    s.edit(|api| {
+        api.arrival = Some(arrival("arrived", out, ASTER_FEE));
+        api.refusals = vec![api_error(422, "SLIPPAGE")];
+    });
+    closed(s.run().await);
+    let [prepared] = s.harness.bodies("POST", "/v1/withdrawals/prepare").await.try_into().unwrap();
+    assert_eq!(prepared["amount"], json!(out.to_string()));
+    // Signed and sent: the server's "10.000012" reads back as what was asked, fee included.
+    let [submitted] = s.harness.bodies("POST", "/v1/withdrawals").await.try_into().unwrap();
+    assert_eq!(submitted["move_id"], MOVE);
+    let route = format!("/v1/moves/{MOVE}/bridges");
+    let [bridge] = s.harness.bodies("POST", &route).await.try_into().unwrap();
+    assert_eq!(bridge["amount_in"], json!(out.to_string()));
+}
+
 #[tokio::test]
 async fn asters_fee_above_the_plan_or_a_short_limit_withdraws_nothing() {
     for (fee, withdrawable, reason) in [
@@ -1461,8 +1444,6 @@ async fn asters_fee_above_the_plan_or_a_short_limit_withdraws_nothing() {
     }
 }
 
-/// "with no bridge priced, an Aster origin withdraws nothing": a passing refusal at the plan
-/// leaves the part on Aster, unallocated, its fee never checked against nothing.
 #[tokio::test]
 async fn an_aster_origin_with_no_bridge_priced_withdraws_nothing() {
     let plan = quote(None, None, TEN_USDT, Some("provider_unavailable"));
@@ -1474,8 +1455,6 @@ async fn an_aster_origin_with_no_bridge_priced_withdraws_nothing() {
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
 }
 
-/// "the bridge waits for the withdrawal's own arrival on BSC, and a move whose arrival is never
-/// seen ends": nothing is bridged while the server has not seen Aster's payout.
 #[tokio::test]
 async fn an_aster_bridge_waits_for_its_withdrawals_own_arrival() {
     let s = aster(ASTER_FEE, u64::MAX).await;
@@ -1488,8 +1467,6 @@ async fn an_aster_bridge_waits_for_its_withdrawals_own_arrival() {
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
 }
 
-/// "without the BNB its bridge needs on BSC, an Aster origin withdraws nothing, for a lasting
-/// reason": as the plan says, or as the server says when the withdrawal is recorded.
 #[tokio::test]
 async fn an_aster_origin_without_bnb_withdraws_nothing() {
     let plan = quote(None, None, TEN_USDT, Some("gas_short"));
@@ -1506,8 +1483,6 @@ async fn an_aster_origin_without_bnb_withdraws_nothing() {
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 0);
 }
 
-/// "another store's withdrawal the move shows is followed and bridged: nothing prepared or
-/// signed": the bridge carries what that withdrawal delivers, with its fee.
 #[tokio::test]
 async fn another_stores_aster_withdrawal_is_followed() {
     let mut plan = quote(None, Some(TEN_USDT), 0, None);
@@ -1530,8 +1505,6 @@ async fn another_stores_aster_withdrawal_is_followed() {
     assert_eq!(s.count("POST", "/v1/withdrawals").await, 0);
 }
 
-/// "a withdrawal another store recorded meanwhile is only followed: one post, one signature,
-/// never refused later": later posts would be refused as expired.
 #[tokio::test]
 async fn an_aster_withdrawal_recorded_meanwhile_is_only_followed() {
     let mut plan = quote(None, Some(TEN_USDT), 0, None);
@@ -1552,8 +1525,6 @@ async fn an_aster_withdrawal_recorded_meanwhile_is_only_followed() {
     assert_eq!(s.count("POST", &format!("/v1/moves/{MOVE}/bridges")).await, 1);
 }
 
-/// "funds Aster sent to BSC are deposited only once the server shows them there": funds a
-/// venue's withdrawal brings are never deposited where the server reads no node of the chain.
 #[tokio::test]
 async fn funds_a_venue_withdrawal_brings_are_never_deposited_unseen() {
     let ends = (json!({"venue": "gmx"}), json!({"venue": "hyperliquid"}));
@@ -1569,8 +1540,6 @@ async fn funds_a_venue_withdrawal_brings_are_never_deposited_unseen() {
     assert_eq!(s.sent().len(), 2);
 }
 
-/// "a Lighter origin signs one transfer to Relay's account of the part less Lighter's fee, its
-/// memo the order's id", on Relay's live order from Lighter account 3.
 #[tokio::test]
 async fn a_lighter_origin_signs_one_transfer_to_relays_account() {
     let ends = (json!({"venue": "lighter"}), json!({"venue": "hyperliquid"}));
@@ -1621,13 +1590,12 @@ async fn a_lighter_origin_signs_one_transfer_to_relays_account() {
         )
         .await;
     other.harness.lighter_owner(3, other.harness.address()).await;
-    // The leg carries 101 USDC against Relay's order of 100: the order is refused before any message.
+    // The leg carries 101 USDC against Relay's order of 100: the order is refused before any
+    // message.
     assert!(other.run().await.is_err());
     assert_eq!(other.harness.flow_signatures(), 0);
 }
 
-/// "candidates only say what the plan compared": a shape this version doesn't read leaves them
-/// out, and never refuses the quote, its plan, nor a plan journalled with them.
 #[tokio::test]
 async fn candidates_that_dont_read_leave_the_quote_and_its_plan_whole() {
     let mut answer = quote(None, Some(HUNDRED), 0, None);

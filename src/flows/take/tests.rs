@@ -322,9 +322,6 @@ async fn an_unknown_reissue_outcome_keeps_the_reservation_and_signs_nothing() {
     assert_eq!((harness.flow_signatures(), cancellations(&harness).await), (0, 1));
 }
 
-/// One test per input the flow supplies to the checks: the payer, Lighter's owner reads and the
-/// clock. Every check failure takes the same path, so each shows that nothing is signed,
-/// submitted or saved and that the take is cancelled.
 #[tokio::test]
 async fn a_failed_check_signs_nothing_and_cancels_the_take() {
     // The payer is the session address.

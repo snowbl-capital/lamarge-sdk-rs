@@ -1,6 +1,5 @@
-//! What a host supplies in place of the client's own: every request to the API through
-//! [`HttpExchange`], the event WebSocket's connection through [`StreamConnector`], and the
-//! transactions a flow sends through [`TransactionSender`].
+//! What a host supplies in place of the client's own: API requests ([`HttpExchange`]), the event
+//! WebSocket's connection ([`StreamConnector`]) and transactions ([`TransactionSender`]).
 
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
@@ -9,14 +8,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// The error a host transport returns when no answer was received.
 pub type HostError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Sends the client's requests to the API in place of its own HTTP client, so they leave through
-/// the host's transport: its source address, budgets, telemetry or test fakes. Set with
+/// Sends the client's API requests through the host's transport. Set with
 /// [`ClientBuilder::http_exchange`](crate::ClientBuilder::http_exchange).
 ///
-/// The SDK keeps its own behaviour on top: the per-attempt deadline
-/// ([`ClientBuilder::timeout`](crate::ClientBuilder::timeout)), the retry policy, the 16 MiB
-/// answer cap and the decoding of errors. An `Err` is a transport failure, retried like a lost
-/// connection. The exchange must not follow redirects nor retry by itself.
+/// The SDK still applies its deadline, retry policy, 16 MiB answer cap and error decoding. An `Err`
+/// is a transport failure, retried like a lost connection. Do not follow redirects or retry.
 ///
 /// ```
 /// use lamarge::{HttpAnswer, HttpExchange, HttpExchangeFuture, HttpRequest};
@@ -70,8 +66,7 @@ pub struct HttpRequest {
     pub method: &'static str,
     /// The full URL, query included and encoded.
     pub url: String,
-    /// The headers to send: `accept`, `user-agent`, and `content-type` with a body. A session's
-    /// request carries `authorization`, a bearer secret: keep it out of logs.
+    /// The headers to send. A session's `authorization` is a bearer secret: keep it out of logs.
     pub headers: Vec<(&'static str, String)>,
     /// The JSON body, if any.
     pub body: Option<Vec<u8>>,
@@ -145,13 +140,9 @@ pub trait HostStream: AsyncRead + AsyncWrite + Send + Sync + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin> HostStream for T {}
 
-/// Opens the event WebSocket's connection in place of the client's own TCP connection. Set with
+/// Opens the event WebSocket's byte stream to the API's `host:port`; the SDK runs TLS (for `https`)
+/// and the handshake over it. An `Err` is a lost connection. Set with
 /// [`ClientBuilder::stream_connector`](crate::ClientBuilder::stream_connector).
-///
-/// The host opens a byte stream to `host:port`, the API's; the SDK then runs TLS over it for an
-/// `https` API (with its own roots, naming `host`) and the WebSocket handshake. An `Err` is a
-/// lost connection: the event stream reconnects or falls back to HTTP replay. The SDK's connect
-/// deadline applies.
 ///
 /// ```
 /// use lamarge::{HostStream, StreamConnector, StreamFuture};
@@ -194,8 +185,8 @@ pub type StreamFuture<'a> =
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Transaction {
-    /// Stable across runs and replacement transfers: the same `id` is the same transaction.
-    /// Key the host's own record on it, so [`TransactionSender::status`] can answer for it.
+    /// Stable across runs: the same `id` is the same transaction. Key the host's record on it for
+    /// [`TransactionSender::status`].
     pub id: String,
     /// The chain.
     pub chain_id: u64,
@@ -211,12 +202,11 @@ pub struct Transaction {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SendError {
-    /// Nothing was broadcast, and nothing will be: the owner declined, the signature request
-    /// timed out, the address lacks gas. The SDK may ask for the same transaction again.
+    /// Nothing was or will be broadcast; the SDK may ask again.
     #[error("transaction not sent")]
     NotSent(#[source] HostError),
-    /// It may have been broadcast. The SDK never asks for it again until
-    /// [`TransactionSender::status`] says otherwise.
+    /// It may have been broadcast; never asked again until [`TransactionSender::status`] says
+    /// otherwise.
     #[error("transaction outcome unknown")]
     Unknown(#[source] HostError),
 }
@@ -233,21 +223,15 @@ pub enum SendStatus {
     Unknown,
 }
 
-/// Sends the transactions a flow needs from the session's address, which pays their gas: today
-/// the Polygon native-USDC conversion of a wallet-funded transfer (an `approve`, then the
-/// convert call). Passed to [`Session::transfer_with`](crate::Session::transfer_with).
-///
-/// The host owns gas, fees, nonces and signing; the SDK sets none. It journals each request
-/// before asking and each hash once returned, so a run that restarts never asks for a
-/// transaction it may have sent: it asks [`Self::status`] instead.
+/// Sends a flow's transactions from the session's address, which pays their gas. The host owns gas,
+/// fees, nonces and signing. The SDK journals each request and hash, and asks [`Self::status`]
+/// after a restart instead of sending again.
 pub trait TransactionSender: Send + Sync {
-    /// Sends `transaction` and returns its hash once broadcast, without waiting for its receipt:
-    /// the SDK follows the outcome on LaMarge. Waiting for the owner's signature may take long;
-    /// the SDK sets no deadline on it.
+    /// Returns the hash once broadcast, without waiting for the receipt. No deadline applies.
     fn send(&self, transaction: Transaction) -> SendFuture<'_>;
 
-    /// What became of transaction `id`, asked earlier with no answer recorded (the run stopped
-    /// meanwhile). By default [`SendStatus::Unknown`].
+    /// What became of transaction `id`, asked earlier with no answer recorded. Default
+    /// [`SendStatus::Unknown`].
     fn status<'a>(&'a self, id: &'a str) -> StatusFuture<'a> {
         let _ = id;
         Box::pin(async { Ok(SendStatus::Unknown) })
@@ -297,12 +281,9 @@ pub struct ChainCall {
     pub block: BlockTag,
 }
 
-/// Reads contracts for a flow that checks chain state before it signs: today the escrow's lock
-/// of a payment before a maker's refund consent
-/// ([`Session::refund_payment`](crate::Session::refund_payment)).
-///
-/// The host owns the RPC endpoints of each chain; a chain it cannot read is an `Err`, and the
-/// flow signs nothing.
+/// Reads contracts for a flow that checks chain state before signing
+/// ([`Session::refund_payment`](crate::Session::refund_payment)). A chain it cannot read is an
+/// `Err`, and nothing is signed.
 pub trait ChainReader: Send + Sync {
     /// Makes `call` and returns the return data, or an `Err` when it reverted or no answer came.
     fn call(&self, call: ChainCall) -> ChainCallFuture<'_>;

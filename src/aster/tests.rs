@@ -101,7 +101,6 @@ async fn saved(journal: &Journal, clock: &Clock, venue: &Arc<Venue>) -> Deliveri
     deliverer(venue, journal, clock).deliveries().await.unwrap()
 }
 
-/// "a delivery is the fill's transfer request, signed by the account at chain 1666".
 #[tokio::test]
 async fn a_delivery_is_the_fills_transfer_signed_at_chain_1666() {
     let (_, venue) = aster("10");
@@ -120,8 +119,6 @@ async fn a_delivery_is_the_fills_transfer_signed_at_chain_1666() {
     assert_eq!(amount(2_000_000_000_000_000_000), "2");
 }
 
-/// "the agent moves the Spot shortfall from the margin, then the transfer is persisted, sent
-/// once and reported".
 #[tokio::test]
 async fn the_spot_shortfall_moves_then_the_transfer_is_sent_once_and_reported() {
     let (book, venue) = aster("0.5");
@@ -157,7 +154,6 @@ async fn the_spot_shortfall_moves_then_the_transfer_is_sent_once_and_reported() 
     assert_eq!(book.lock().unwrap().sent.len(), 1);
 }
 
-/// "Spot is read once a pass, then again only after a margin move".
 #[tokio::test]
 async fn spot_is_read_once_a_pass_then_after_a_margin_move() {
     let (book, venue) = aster("2");
@@ -173,8 +169,6 @@ async fn spot_is_read_once_a_pass_then_after_a_margin_move() {
     assert_eq!(book.reads, 2);
 }
 
-/// "a lost answer is resent as the same bytes within the window, and the first transfer is
-/// reported".
 #[tokio::test]
 async fn a_lost_answer_resends_the_same_bytes() {
     let (book, venue) = aster("10");
@@ -196,7 +190,6 @@ async fn a_lost_answer_resends_the_same_bytes() {
     assert_eq!(ids, ["73170000", "73170001"]);
 }
 
-/// "unanswered past its window, a transfer is never signed again and frees the pool".
 #[tokio::test]
 async fn unanswered_past_its_window_a_transfer_is_never_signed_again() {
     let (book, venue) = aster("10");
@@ -219,8 +212,6 @@ async fn unanswered_past_its_window_a_transfer_is_never_signed_again() {
     assert!(!bot.blocked());
 }
 
-/// "a refused first send is final: the fill is left to its refund and the next one is
-/// delivered".
 #[tokio::test]
 async fn a_refused_first_send_is_final() {
     let (book, venue) = aster("10");
@@ -240,7 +231,6 @@ async fn a_refused_first_send_is_final() {
     assert_eq!(ids, [SECOND]);
 }
 
-/// "nothing is signed or sent within fifteen seconds of `deliver_by`".
 #[tokio::test]
 async fn nothing_is_signed_within_fifteen_seconds_of_deliver_by() {
     let (book, venue) = aster("10");
@@ -254,7 +244,6 @@ async fn nothing_is_signed_within_fifteen_seconds_of_deliver_by() {
     assert!(saved(&journal, &clock, &venue).await.is_empty());
 }
 
-/// "acceptance retries a lost reply without delivering before verified payment".
 #[tokio::test]
 async fn requested_deliveries_are_accepted_before_payment() {
     let (book, venue) = aster("10");

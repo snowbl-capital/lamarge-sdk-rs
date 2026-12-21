@@ -221,8 +221,6 @@ async fn a_lighter_key_registration_is_signed_for_an_account_lighter_says_is_our
     assert_eq!((signer, harness.flow_signatures()), (harness.address(), 1));
 }
 
-/// One case per input the flow supplies to the checks: the step asked, the setup's and Lighter's
-/// owners, the linked Lighter account. Each shows that nothing is signed or submitted.
 #[tokio::test]
 async fn a_failed_setup_check_signs_nothing() {
     type Serve = fn(&Harness) -> (VenueId, Value, Option<(Option<&'static str>, bool)>);
@@ -419,7 +417,6 @@ async fn an_authorized_wallet_needs_no_signature_and_clears_its_record() {
     assert_eq!(permit_record(&session).await, None);
 }
 
-/// The answer's payer and the permit to sign come from the server: each refusal signs nothing.
 #[tokio::test]
 async fn a_failed_wallet_permit_check_signs_nothing() {
     type Answer = fn(&Harness) -> Vec<ResponseTemplate>;

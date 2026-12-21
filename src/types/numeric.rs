@@ -9,10 +9,8 @@ const PRICE_SCALE: u32 = 100_000_000;
 const PRICE_MIN: u32 = 90_000_000;
 const PRICE_MAX: u32 = 110_000_000;
 
-/// A quote price: USDC per unit of the venue's token, from 0.90 to 1.10 with at most eight
-/// decimals.
-///
-/// Parsed from and serialized as the wire's decimal string (`"1.0005"`).
+/// A quote price in USDC per token unit, 0.90 to 1.10, at most eight decimals; a decimal string on
+/// the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Price(u32);
 
@@ -61,17 +59,7 @@ impl fmt::Display for Price {
     }
 }
 
-impl Serialize for Price {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for Price {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?.parse().map_err(de::Error::custom)
-    }
-}
+string_serde!(Price);
 
 /// A text that is not a price from 0.90 to 1.10 with at most eight decimals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +73,7 @@ impl fmt::Display for ParsePriceError {
 
 impl std::error::Error for ParsePriceError {}
 
-/// A signed decimal number as the API writes it (`"-0.0015"`): USD amounts and basis points of
-/// results. Kept as text, without arithmetic.
+/// A signed decimal as the API writes it (`"-0.0015"`), kept as text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct Decimal(String);
@@ -120,11 +107,7 @@ impl fmt::Display for Decimal {
     }
 }
 
-impl<'de> Deserialize<'de> for Decimal {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?.parse().map_err(de::Error::custom)
-    }
-}
+string_serde!(Deserialize for Decimal);
 
 /// A text that is not a signed decimal number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

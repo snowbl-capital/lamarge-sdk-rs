@@ -20,7 +20,6 @@ fn check(prepared: &Value, lines: &[Value]) -> Result<Vec<Verified>, Verificatio
 
 fn unchanged(_: &str, _: &mut Vec<Value>) {}
 
-/// `lines.test.ts` "the compiled terms match the server's vectors".
 #[test]
 fn the_compiled_terms_match_the_servers_vectors() {
     let receive = |stock: U256, sell: &str, buy: &str, paying: VenueId, supply: VenueId| {
@@ -91,7 +90,6 @@ fn lighter_and_aster_never_pair_directly() {
     assert!(!direct_pair(&VenueId::Polymarket, &VenueId::Polymarket));
 }
 
-/// `lines.test.ts` "every pool's set is rebuilt from the lines before signing".
 #[test]
 fn every_pools_set_is_rebuilt_from_the_lines() {
     let verified = check(&fixtures::lines_preparation(&nico(), unchanged), &nico()).unwrap();
@@ -120,7 +118,6 @@ fn every_pools_set_is_rebuilt_from_the_lines() {
     assert_eq!(error.detail, details::DRAFTS_QUOTES_RECIPIENT);
 }
 
-/// `lines.test.ts` "a price, recipient, budget or pool other than the lines' is refused".
 #[test]
 fn a_price_recipient_budget_or_pool_other_than_the_lines_is_refused() {
     let edit = |field: &'static str, value: fn(&Value) -> Value| {
@@ -171,7 +168,6 @@ fn a_price_recipient_budget_or_pool_other_than_the_lines_is_refused() {
     assert!(check(&idle, &unstocked).is_ok());
 }
 
-/// `lines.test.ts` "a line's minimum fill is signed as asked, one token by default".
 #[test]
 fn a_lines_minimum_fill_is_signed_as_asked() {
     let larger: Vec<Value> = nico()

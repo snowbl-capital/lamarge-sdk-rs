@@ -27,19 +27,16 @@ pub struct PlanTerms {
     pub amount_in: Amount,
     /// Paid from the escrow-chain wallet: nothing may leave the venue for it.
     pub wallet_funding: bool,
-    /// Paid from the GMX Account alone (`withdraw: whole`): the plan withdraws all of
-    /// `amount_in` until the payer's `transferOut` is recorded, then nothing. The wallet there,
-    /// the account's free margin, never pays.
+    /// Paid from the GMX Account alone (`withdraw: whole`): all of `amount_in` until the payer's
+    /// `transferOut` is recorded, then nothing.
     pub whole: bool,
     /// The transfer's `transfer_out_hash` is recorded.
     pub transferred_out: bool,
 }
 
-/// Checks a transfer's funding plan (`TransferIntent.funding_plan`, `None` when the server could
-/// not plan: its `funding_plan_error` says why) at `now`: what the transfer will ask the payer to
-/// sign is at most a permit, a margin withdrawal and the payment, in that order, on `from`'s
-/// chain, for `terms`' amount, observed within two minutes; with [`PlanTerms::whole`], a
-/// withdrawal of all of it, or none once its `transferOut` is recorded.
+/// Checks a transfer's funding plan at `now`: at most a permit, a margin withdrawal and the
+/// payment, in that order, on `from`'s chain, observed within two minutes. `None` when the server
+/// could not plan (see `funding_plan_error`).
 pub fn check_funding_plan<'a>(
     plan: Option<&'a FundingPlan>,
     terms: &PlanTerms,
@@ -75,7 +72,7 @@ pub fn check_funding_plan<'a>(
     if plan.withdrawal_to != destination {
         return Err(differs(details::FUNDING_WITHDRAWAL));
     }
-    // From GMX the withdrawal is a `transfer_out`, a transaction the payer sends itself.
+    // From GMX the withdrawal is the payer's own `transfer_out` transaction.
     let withdrawal_kind = if terms.from == VenueId::Gmx {
         FundingRequestKind::TransferOut
     } else {
@@ -127,9 +124,8 @@ pub(crate) fn check_wallet_capability(
     }
 }
 
-/// Checks a fresh read of `payer`'s wallet funds on `venue` (`GET /v1/wallets/{venue}`) at `now`
-/// against the pins and returns what a new take may spend of them: the pinned chain, escrow and
-/// token, the payer's own balances and permission, observed within two minutes.
+/// Checks `payer`'s wallet funds on `venue` (`GET /v1/wallets/{venue}`) against the pins, observed
+/// within two minutes, and returns what a new take may spend.
 pub(crate) fn check_wallet_funding(
     funds: &WalletFunding,
     venue: &VenueId,

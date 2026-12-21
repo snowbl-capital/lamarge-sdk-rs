@@ -76,8 +76,6 @@ fn decimals_of_reads_the_pins() {
     assert_eq!(decimals_of(&venue("dydx")), Err(unsupported(details::VENUE)));
 }
 
-/// `deployments.test.ts` "each environment's pinned escrow may be named, on its own chain; a venue
-/// settled inside itself keeps its one domain".
 #[test]
 fn an_escrow_is_pinned_on_its_chain_or_a_venue_domain() {
     let development = address!("948e65c40442d935d4ee990bdbd01bdd825c4873");
@@ -102,8 +100,6 @@ fn request(kind: &str, chain_id: u64, contract: Address) -> ToSign {
     }))
 }
 
-/// `deployments.test.ts` "a signing bundle is refused whole when one quote set, funding or payment
-/// names an unpinned domain".
 #[test]
 fn escrow_requests_are_signed_in_pinned_domains() {
     let lighter = deployments::venue_contract(&VenueId::Lighter).unwrap();
@@ -133,8 +129,6 @@ fn escrow_requests_are_signed_in_pinned_domains() {
     }
 }
 
-/// `aster.test.ts` "Aster signs only quote sets, in its own domain", with the pinned environment's
-/// escrow on the other venues.
 #[test]
 fn escrow_typed_data_is_pinned_before_any_prompt() {
     let production = EscrowEnvironment::Production;
@@ -206,7 +200,6 @@ fn a_transfer_is_a_send_or_a_withdrawal() {
     );
 }
 
-/// `aster.test.ts` and `send.test.ts`: Aster's amounts.
 #[test]
 fn aster_amounts_round_up_to_six_decimals() {
     assert_eq!(aster_amount(U256::from(1_500_000_000_000_000_001u128)).unwrap(), "1.500001");
@@ -237,7 +230,6 @@ fn an_aster_request_is_a_message_in_its_domain() {
     assert!(aster_transfer(&other).is_err());
 }
 
-/// `aster.test.ts`: the transfer pays the fill, as Aster carries it.
 #[test]
 fn an_aster_transfer_pays_its_fill() {
     let fill: Fill =
@@ -296,7 +288,6 @@ fn link(venue: &str, expires_at: &str) -> String {
     .join("\n")
 }
 
-/// `consents.test.ts` "a link challenge names the venue asked, the address and the master".
 #[test]
 fn a_link_challenge_names_the_venue_the_address_and_the_master() {
     let expires = time(300);
@@ -323,7 +314,6 @@ fn a_link_challenge_names_the_venue_the_address_and_the_master() {
     }
 }
 
-/// `consents.test.ts` "a setup step asks the one kind of signature it is signed with".
 #[test]
 fn a_setup_step_asks_its_one_kind_of_signature() {
     let kinds = [

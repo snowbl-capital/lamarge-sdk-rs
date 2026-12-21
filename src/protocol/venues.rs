@@ -1,10 +1,10 @@
-//! Each venue's own transfers out of an account, built and read without LaMarge's server, as the
-//! TypeScript SDK's `hyperliquidSendAsset`, `polymarketWithdrawal`, `polymarketSend`,
-//! `asterWithdrawal`, `asterSend` and `readVenueTransfer` build and read them.
+//! Venue transfers out of an account, built and read without LaMarge's server, as the TypeScript
+//! SDK's `hyperliquidSendAsset`, `polymarketWithdrawal`, `polymarketSend`, `asterWithdrawal`,
+//! `asterSend` and `readVenueTransfer` do.
 //!
-//! A builder pays whichever recipient its caller names, a contract wallet included; a host signing
-//! with its own key decides who may receive. Builders return the typed data as JSON, in the shape
-//! the TypeScript SDK and the server write, which [`read_venue_transfer`] and the checks read.
+//! A builder pays whichever recipient its caller names, a contract wallet included: a host signing
+//! with its own key decides who may receive. Builders return typed data as JSON, in the server's
+//! shape.
 
 use alloy_primitives::{Address, U256};
 use chrono::{DateTime, Utc};
@@ -41,7 +41,7 @@ pub enum TransferKind {
     Send,
 }
 
-/// A venue's own transfer out of an account, read from what its owner signs.
+/// A venue transfer out of an account, read from what its owner signs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VenueTransfer {
@@ -49,10 +49,10 @@ pub struct VenueTransfer {
     pub venue: VenueId,
     /// A withdrawal or a send.
     pub kind: TransferKind,
-    /// The account paying, when the payload names it: a Hyperliquid transfer's is its signer.
+    /// The paying account, when named; a Hyperliquid transfer's is its signer.
     pub account: Option<Address>,
-    /// Who receives, when the payload names it: a Hyperliquid withdrawal pays its signer's own
-    /// HyperEVM address.
+    /// The recipient, when named; a Hyperliquid withdrawal pays the signer's own HyperEVM
+    /// address.
     pub recipient: Option<Address>,
     /// A withdrawal's chain id.
     pub chain_id: Option<u64>,
@@ -60,12 +60,12 @@ pub struct VenueTransfer {
     pub amount: Amount,
     /// Base units that leave the account: Aster adds its fee.
     pub cost: Amount,
-    /// A Hyperliquid transfer's `sourceDex`: `""` perps, `spot` a unified account, `xyz` a
-    /// standard account's trade.xyz.
+    /// Hyperliquid `sourceDex`: `""` perps, `spot` a unified account, `xyz` a standard account's
+    /// trade.xyz.
     pub source_dex: Option<String>,
-    /// An Aster send's `clientTranId`: Aster moves nothing more for a repeated one.
+    /// An Aster send's `clientTranId`; a repeated one moves nothing more.
     pub id: Option<String>,
-    /// When it was signed, from the venue's own unit.
+    /// When it was signed.
     pub signed_at: DateTime<Utc>,
 }
 
@@ -93,9 +93,8 @@ const DOMAIN_FIELDS: [(&str, &str); 4] = [
     ("verifyingContract", "address"),
 ];
 
-/// Reads a withdrawal or send out of an account on `venue` from its typed data, refusing any
-/// field, domain, token or chain the venue's own transfer does not carry. It judges no recipient,
-/// amount or time: the caller compares them with what it asked for.
+/// Reads a venue withdrawal or send from its typed data, refusing any field, domain, token or
+/// chain the venue's transfer does not carry. The caller checks recipient, amount and time.
 pub fn read_venue_transfer(
     raw: &Value,
     venue: &VenueId,
@@ -261,10 +260,9 @@ fn read_aster_withdrawal(raw: &Value) -> Result<VenueTransfer, VerificationError
     })
 }
 
-/// Hyperliquid's `SendAsset` of `amount` USDC from an account's main balance: to `recipient`,
-/// another account, or without one to the signer's own HyperEVM address. `nonce` in
-/// milliseconds, 2^53 − 1 at most; `source_dex` `""` perps, `spot` a unified account, `xyz` a standard account's
-/// trade.xyz.
+/// Hyperliquid's `SendAsset` of `amount` USDC to `recipient`, or without one to the signer's own
+/// HyperEVM address. `nonce` in milliseconds, 2^53 − 1 at most; `source_dex` as in
+/// [`VenueTransfer`].
 pub fn hyperliquid_send_asset(
     amount: Amount,
     nonce: u64,
@@ -310,8 +308,7 @@ pub fn hyperliquid_send_asset(
 }
 
 /// Polymarket's withdrawal of `amount` pUSD from `account`'s Perps margin to `recipient` on
-/// Polygon, without fee; `ts` in seconds. `salt` and `ts` are 2^53 − 1 at most, as a JSON number
-/// keeps them exactly.
+/// Polygon, without fee; `ts` in seconds. `salt` and `ts` are 2^53 − 1 at most.
 pub fn polymarket_withdrawal(
     account: Address,
     recipient: Address,
@@ -336,9 +333,8 @@ pub fn polymarket_withdrawal(
     Ok(typed_json(&domain, "Withdraw", &WITHDRAW_FIELDS, &message))
 }
 
-/// Polymarket's internal transfer of `amount` pUSD from `account` to `recipient`'s Perps
-/// account; `ts` in milliseconds, `salt` and `ts` 2^53 − 1 at most. Its `op` travels with the
-/// typed data: a wallet is shown only the hash of it.
+/// Polymarket's internal transfer of `amount` pUSD to `recipient`'s Perps account; `ts` in
+/// milliseconds, `salt` and `ts` 2^53 − 1 at most. A wallet is shown only the hash of its `op`.
 pub fn polymarket_send(
     account: Address,
     recipient: Address,
@@ -372,10 +368,9 @@ pub fn polymarket_send(
     Ok(typed)
 }
 
-/// Aster's withdrawal from `account` to its own address on `chain_id` (BSC, Arbitrum or
-/// Ethereum): `amount` arrives, `fee` on top, both whole millionths of USDT, the fee 2 USDT at
-/// most. `nonce`: microseconds, 16 digits. Aster relays it in an envelope the account signs
-/// second.
+/// Aster's withdrawal from `account` to its own address on `chain_id`: `amount` arrives, `fee`
+/// (2 USDT at most) on top, both whole millionths of USDT. `nonce`: microseconds, 16 digits. The
+/// account then signs the envelope Aster relays it in.
 pub fn aster_withdrawal(
     account: Address,
     chain_id: u64,
@@ -414,8 +409,8 @@ pub fn aster_withdrawal(
     Ok(typed_json(&domain, aster::WITHDRAWAL_PRIMARY, &aster::WITHDRAWAL_FIELDS, &message))
 }
 
-/// Aster's transfer of `amount` USDT, whole millionths, from `account`'s Spot wallet to
-/// `recipient`'s, under `id` (letters and digits, 64 at most); `nonce`: microseconds, 16 digits.
+/// Aster's transfer of `amount` USDT (whole millionths) between Spot wallets under `id` (letters
+/// and digits, 64 at most); `nonce`: microseconds, 16 digits.
 pub fn aster_send(
     account: Address,
     recipient: Address,
@@ -438,8 +433,8 @@ pub fn aster_send(
     Ok(typed_json(&domain, "Message", &MESSAGE_FIELDS, &json!({ "msg": msg })))
 }
 
-/// `units` of a token with `decimals` as the decimal text venues sign, six decimals at most,
-/// exactly: `"5"`, `"5.25"`. Refused (`Differs`, `amount`) when it needs more decimals.
+/// `units` of a token with `decimals` as the exact decimal text venues sign: `"5"`, `"5.25"`.
+/// Refused (`Differs`, `amount`) beyond six decimals.
 pub fn decimal_text(units: U256, decimals: u8) -> Result<String, VerificationError> {
     let step = U256::from(10u8).pow(U256::from(decimals.saturating_sub(6)));
     if !(units % step).is_zero() {

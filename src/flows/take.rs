@@ -31,14 +31,13 @@ use crate::{
     types::{Amount, Bps, ClientId, MaxParts, SignatureBytes, TakeId, TransferId, VenueId},
 };
 
-/// Where a take or transfer delivers on `to`. Always stated by the caller: the SDK never takes
-/// the recipient from the API.
+/// Where a take or transfer delivers on `to`, always stated by the caller, never taken from the
+/// API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Recipient {
-    /// Into this account, linked on `to` (for Lighter: the owner of the delivering account
-    /// index).
+    /// Into this account linked on `to` (Lighter: the delivering account index's owner).
     Account(Address),
     /// By plain transfer to this address on `to`'s escrow chain, in its wallet token.
     Wallet(Address),
@@ -61,8 +60,7 @@ impl Recipient {
     }
 }
 
-/// What a take or transfer trades. `amount_in` is in `from`'s base units, `min_out` in `to`'s
-/// (see [`Amount::parse_venue`]).
+/// What a take or transfer trades: `amount_in` in `from`'s base units, `min_out` in `to`'s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TradeTerms {
     pub(super) from: VenueId,
@@ -76,8 +74,8 @@ pub struct TradeTerms {
 }
 
 impl TradeTerms {
-    /// Pays at most `amount_in` on `from` for at least `min_out` on `to`, delivered to
-    /// `recipient`; up to 8 parts, no fee accepted, funded by the venue account.
+    /// At most `amount_in` on `from` for at least `min_out` on `to`; up to 8 parts, no fee,
+    /// venue-funded.
     pub fn new(
         from: VenueId,
         to: VenueId,
@@ -104,7 +102,7 @@ impl TradeTerms {
         self
     }
 
-    /// The highest taker fee accepted, as the book's `taker_fee_bps`; unset, no fee is accepted.
+    /// The highest taker fee accepted; unset, none.
     #[must_use]
     pub fn max_fee_bps(mut self, bps: Bps) -> Self {
         self.max_fee_bps = Some(bps);
@@ -123,10 +121,10 @@ impl TradeTerms {
     }
 }
 
-/// A take at market: `id` names it, so running the same request again finds the same take.
+/// A take at market, named by `id`.
 ///
-/// Persist the whole request (it is serializable) before the first call, then run that same
-/// request again to resume: the same id with other terms is refused.
+/// Persist the request before the first call and run it again to resume; the same id with other
+/// terms is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TakeRequest {
     id: ClientId,
@@ -141,9 +139,9 @@ impl TakeRequest {
 }
 
 /// `POST /v1/takes` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct TakeInput {
-    /// Wallet funding from another address than the master; never set by this release.
+    /// Wallet funding from another address than the master; unset in this release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) payer: Option<Address>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -206,8 +204,7 @@ struct Reissued {
     matched: bool,
 }
 
-/// A transfer's prepared withdrawal a take is signed at once with: checked and signed before
-/// the payment, to the session address, and submitted with it as its `margin_move` item.
+/// A transfer's prepared withdrawal signed with the take, submitted as its `margin_move` item.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct AtOnce<'a> {
     /// In `from` base units.
@@ -216,36 +213,27 @@ pub(super) struct AtOnce<'a> {
 }
 
 impl Session {
-    /// Takes at market: reserves up to `max_parts` fills, checks the payment they ask for against
-    /// `request`, signs it, saves the signature to the journal, then submits it. Returns the
-    /// take's fills; nothing is signed when the take needs no signature or a fill is past its
-    /// reservation (already paid). Running the same request again submits a saved signature
-    /// again, never a second one.
+    /// Takes at market: reserves up to `max_parts` fills, checks the payment against `request`,
+    /// signs, journals and submits it. Running the same request again submits a saved signature,
+    /// never a second one.
     ///
-    /// Checked before anything is signed:
-    /// - the payer is the session address (the account linked on `from`, or the wallet), and a
-    ///   [`Recipient::Account`] is the account linked on `to`;
-    /// - every term of the payment is bound to `request`: amounts, parts, fee, recipient,
-    ///   windows, this environment's escrow;
-    /// - a take delivering into Lighter is to an account Lighter's own API says the recipient
-    ///   owns;
-    /// - a take paid from wallet funds has a fresh read of them covering `amount_in`.
+    /// Checked before signing: the payer is the session address; the recipient is the account
+    /// linked on `to` (on Lighter, as Lighter's API reports it); every payment term matches
+    /// `request` and this environment's escrow; wallet funds were read fresh and cover `amount_in`.
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`] before any request: a zero `amount_in`, a wallet recipient on
-    ///   a venue without a wallet token, or wallet funding from Lighter or Aster;
-    ///   `Verification(Unsupported)` for a venue or funding this release does not support.
+    /// - [`Error::InvalidRequest`] before any request for a zero `amount_in`, a wallet recipient
+    ///   without a wallet token, or wallet funding from Lighter or Aster;
+    ///   `Verification(Unsupported)` for an unsupported venue or funding.
     /// - `Verification(..)` when a check fails: nothing is signed and the take is cancelled.
-    /// - [`Error::AsterRequestUncertain`] when the outcome of issuing an Aster request again is
-    ///   unknown: run the same request again.
-    /// - `TAKE_EXPIRED` when the take expired before its signature was accepted: take again with
-    ///   a new id.
+    /// - [`Error::AsterRequestUncertain`]: run the same request again.
+    /// - `TAKE_EXPIRED`: take again with a new id.
     ///
     /// # Cancellation
     ///
-    /// Dropping the future is safe but not clean: a reserved, unsigned take stays until it
-    /// expires; a saved signature is submitted by running the same request again.
+    /// Safe: a reserved, unsigned take stays until it expires; a saved signature is submitted by
+    /// the next run.
     ///
     /// # Examples
     ///
@@ -273,8 +261,8 @@ impl Session {
 async fn run(session: &Session, request: &TakeRequest) -> Result<Vec<Fill>> {
     let terms = &request.terms;
     validate(terms)?;
-    // The whole take runs alone per request id across the journal's sessions, so a second run
-    // reserves only once the first has submitted.
+    // One run per request id across the journal's sessions: a second reserves only once the first
+    // submitted.
     let turn = session.record_key(&format!("take-request:{}", request.id));
     let _turn = session.journal().lock(&turn).await;
     let balances = session.account().balances().await?;
@@ -283,7 +271,6 @@ async fn run(session: &Session, request: &TakeRequest) -> Result<Vec<Fill>> {
     take_input(session, &input, &intent).await
 }
 
-/// Refuses, before any request, what this release or the API does not do.
 pub(super) fn validate(terms: &TradeTerms) -> Result<()> {
     let (Some(_), Some(to)) = (deployments::chain(&terms.from), deployments::chain(&terms.to))
     else {
@@ -306,7 +293,6 @@ pub(super) fn validate(terms: &TradeTerms) -> Result<()> {
     Ok(())
 }
 
-/// The terms the take is checked against, from the request and a fresh read of the balances.
 pub(super) fn intent(
     session: &Session,
     terms: &TradeTerms,
@@ -349,7 +335,6 @@ pub(super) fn intent(
     })
 }
 
-/// Prepares `input`, then signs (or reuses the saved signatures) and submits.
 pub(super) async fn take_input(
     session: &Session,
     input: &TakeInput,
@@ -360,9 +345,8 @@ pub(super) async fn take_input(
     pay(session, input, intent, prepared, None).await
 }
 
-/// Signs `prepared` (or reuses the saved signatures) and submits; with `withdrawal`, signed at
-/// once with it. A take past its reservation is returned as it is, never signed for again (a
-/// Lighter payment with a fresh nonce would pay twice); a transfer follows it.
+/// Signs `prepared` (or reuses saved signatures) and submits. A take past its reservation is never
+/// signed again: a Lighter payment with a fresh nonce would pay twice.
 pub(super) async fn pay(
     session: &Session,
     input: &TakeInput,
@@ -385,9 +369,8 @@ pub(super) async fn pay(
         None => match sign(session, prepared, intent, withdrawal, &key).await {
             Ok(items) => items,
             Err(error) => {
-                // A transfer recovers its own takes, except one reserved for a withdrawal signed
-                // with it; an uncertain Aster request is recovered by running the take again, so
-                // its reservation stays.
+                // A transfer recovers its own takes; an uncertain Aster request keeps its
+                // reservation for the next run.
                 if (!transfer || withdrawal.is_some())
                     && !matches!(error, Error::AsterRequestUncertain)
                 {
@@ -405,15 +388,13 @@ pub(super) fn reserved(state: &FillState) -> bool {
     matches!(state, FillState::Prepared | FillState::Reserved)
 }
 
-/// Whether a take signed at once with a withdrawal can still be signed at `now`: the at-once
-/// cutoff leaves its signing seconds.
+/// Whether a take signed at once with a withdrawal can still be signed at `now`.
 pub(super) fn signable_at_once(prepared: &TakePreparation, now: DateTime<Utc>) -> Result<bool> {
     let signing = i64::try_from(deployments::AT_ONCE_SIGNING_SECONDS).unwrap_or(i64::MAX);
     Ok(at_once_cutoff(prepared)?.saturating_sub(signing) > now.timestamp())
 }
 
-/// The signatures of `prepared`, checked against `intent`, without submitting them: the saved
-/// ones when they sign the same requests, else signed now and saved under the take.
+/// Signs `prepared`, or reuses saved signatures of the same requests, without submitting.
 pub(super) async fn sign_only(
     session: &Session,
     prepared: TakePreparation,
@@ -440,8 +421,8 @@ fn take_key(session: &Session, id: TakeId) -> String {
     session.record_key(&format!("take:{id}"))
 }
 
-/// Checks the payment, signs it and saves the signature with the requests it signs. Signed at
-/// once, the withdrawal is checked and signed first, each while the take can still be signed.
+/// Checks, signs and journals the payment; signed at once, the withdrawal first, each while the
+/// take is still signable.
 async fn sign(
     session: &Session,
     prepared: TakePreparation,
@@ -470,7 +451,6 @@ async fn sign(
                 None,
             )?;
             let signature = session.sign(&verified).await?;
-            // The wallet may have held the withdrawal open: the take must still be signable.
             in_time(&prepared, session.transport().now())?;
             Some(signature)
         }
@@ -509,7 +489,6 @@ async fn sign(
     Ok(record.items)
 }
 
-/// Refuses a take signed at once that can no longer be signed in time.
 fn in_time(prepared: &TakePreparation, now: DateTime<Utc>) -> Result<()> {
     if signable_at_once(prepared, now)? {
         Ok(())
@@ -527,8 +506,8 @@ fn signed_item(item: &TakeSignRequest, signature: SignatureBytes) -> SignedItem 
     SignedItem { kind: item.kind().clone(), fill_id, signature }
 }
 
-/// Adds the owners Lighter's public API reports for `accounts` not yet known; an account it
-/// does not answer for stays unknown, which the checks refuse.
+/// Adds the owners Lighter's API reports for `accounts`; an unanswered one stays unknown and is
+/// refused.
 async fn read_owners(
     session: &Session,
     owners: &mut LighterOwners,
@@ -544,8 +523,8 @@ async fn read_owners(
     Ok(())
 }
 
-/// Has LaMarge issue the held Aster request again, compare-and-set on its nonce: a superseded
-/// one is answered with the current request, issued again once. Any other change is refused.
+/// Has LaMarge issue the held Aster request again, compare-and-set on its nonce; a superseded one
+/// is retried once with the current request.
 async fn reissue(session: &Session, held: &TakePreparation) -> Result<TakePreparation> {
     let id = held.take.id;
     let mut answer = reissue_once(session, id, held_nonce(&held.to_sign)?).await?;
@@ -570,8 +549,8 @@ fn held_nonce(to_sign: &[TakeSignRequest]) -> Result<u64> {
     }
 }
 
-/// One reissue call. Only LaMarge's refusal (a 4xx other than 429) is definitive: no answer, or
-/// an unreadable one, may hide a request issued.
+/// Only a 4xx other than 429 is definitive: no answer, or an unreadable one, may hide an issued
+/// request.
 async fn reissue_once(session: &Session, id: TakeId, nonce: u64) -> Result<Reissued> {
     let call = Call::new(&ops::REISSUE_ASTER_REQUEST).segment(id).json(&ReissueBody { nonce })?;
     match session.transport().send(call, session.auth()).await {
@@ -586,8 +565,8 @@ async fn reissue_once(session: &Session, id: TakeId, nonce: u64) -> Result<Reiss
     }
 }
 
-/// Submits the saved signatures; the record goes once the answer reads as fills, or once the
-/// take expired (its signatures can never be used).
+/// Submits the saved signatures; the record goes once the answer reads as fills or the take
+/// expired.
 async fn submit(
     session: &Session,
     id: TakeId,

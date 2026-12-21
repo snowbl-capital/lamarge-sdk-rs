@@ -1,5 +1,5 @@
-//! Aster: the maker's [`AsterDeliverer`], which delivers a fill into a taker's Aster account by
-//! the account's own transfer, its Spot topped up from the margin by a trading agent first.
+//! Aster: the maker's [`AsterDeliverer`], delivering a fill by the account's own transfer after a
+//! trading agent tops up Spot from margin.
 
 use std::{fmt, sync::Arc, time::Duration};
 
@@ -13,17 +13,15 @@ use crate::{
     Error, HttpExchange, HttpRequest,
     delivery::{
         Backoff, Deliveries, DeliveryCore, DeliveryError, DeliveryOutcome, DeliveryRecord,
-        DeliveryVenue, FillSource, Refused, VenueDeliverer,
+        DeliveryVenue, FillSource, Refused, VenueDeliverer, exchange, sign_at,
     },
     deployments,
     model::{Fill, PaymentLeg},
     protocol::{self, aster, deliveries, eip712, signing::SigningKey},
-    transport::Clock,
     types::{Amount, FillId, VenueId},
 };
 
-/// Aster's nonce window is about one minute: identical bytes are sent again for 50 seconds at
-/// most.
+/// Aster's nonce window is about a minute: identical bytes are resent for 50 s at most.
 const WINDOW: TimeDelta = TimeDelta::seconds(50);
 /// Leaves Aster's 10-second synchronous request timeout before `deliver_by`.
 const SEND_MARGIN: TimeDelta = TimeDelta::seconds(15);
@@ -64,9 +62,8 @@ impl AsterApi {
     }
 }
 
-/// One fill's transfer, persisted before it is sent: `attempted` is set before each send,
-/// `transfer_id` on Aster's acknowledgement. An `Unknown` outcome may have executed and is never
-/// signed again; `Refused`, its first send refused; `Dropped`, never sent.
+/// One fill's transfer, persisted before it is sent. An `Unknown` outcome may have executed and is
+/// never signed again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AsterDelivery {
@@ -102,8 +99,7 @@ impl DeliveryRecord for AsterDelivery {
     }
 }
 
-/// Aster's part of an [`AsterDeliverer`]: the account's owner signs transfers; its agent,
-/// allowed only to trade, moves margin to Spot.
+/// The account's owner signs transfers; its trade-only agent moves margin to Spot.
 pub struct AsterVenue {
     owner: SigningKey,
     agent: SigningKey,
@@ -127,8 +123,7 @@ impl fmt::Debug for AsterVenue {
 pub type AsterDeliverer = VenueDeliverer<AsterVenue>;
 
 impl AsterVenue {
-    /// `owner` signs the account's transfers; `agent`, an agent of the same account allowed
-    /// only to trade, moves its margin to Spot. Aster is reached through `http` at `api`.
+    /// `owner` signs transfers; `agent`, trade-only on the same account, moves margin to Spot.
     pub fn new(
         owner: impl Signer + Send + Sync + 'static,
         agent: impl Signer + Send + Sync + 'static,
@@ -152,8 +147,7 @@ impl AsterVenue {
         self.last_nonce
     }
 
-    /// Aster's JSON answer; a `{code<0}` answer to a request it read is a refusal, anything else
-    /// unanswered an error.
+    /// A `{code<0}` answer to a request Aster read is a refusal; anything else unanswered an error.
     async fn request(
         &self,
         method: &'static str,
@@ -165,15 +159,7 @@ impl AsterVenue {
             headers.push(("content-type", "application/x-www-form-urlencoded".to_owned()));
         }
         let request = HttpRequest { method, url, headers, body: None };
-        let answer = tokio::time::timeout(TIMEOUT, self.http.send(request))
-            .await
-            .map_err(|_| DeliveryError::Venue(format!("Aster {path}: timed out")))?
-            .map_err(|error| DeliveryError::Venue(format!("Aster {path}: {error}")))?;
-        let status = answer.status();
-        let body = match serde_json::from_slice::<Value>(&answer.into_body()) {
-            Ok(Value::Object(body)) => Some(body),
-            _ => None,
-        };
+        let (status, body) = exchange(&*self.http, request, TIMEOUT, "Aster", &path).await?;
         if let Some(body) = &body
             && let Some(code) = body.get("code").and_then(Value::as_i64).filter(|code| *code < 0)
             && status < 500
@@ -205,8 +191,7 @@ impl AsterVenue {
         self.request(method, format!("{url}?{message}&signature={signature}")).await
     }
 
-    /// The USDT the account's Spot wallet holds, in base units. Spot without a USDT entry holds
-    /// none; an entry without a readable `free` is refused.
+    /// Spot's USDT in base units; none without an entry; an unreadable `free` is refused.
     async fn spot(&mut self, now: DateTime<Utc>) -> Result<U256, DeliveryError> {
         let url = format!("{}/api/v3/account", self.api.spot);
         let account = self.by_agent(now, "GET", &url, &[]).await?;
@@ -222,8 +207,7 @@ impl AsterVenue {
             .ok_or_else(|| DeliveryError::Venue("Unexpected Aster Spot balance".into()))
     }
 
-    /// Tops up Spot for `fill`, idempotently: returns what Spot holds after the transfer, or
-    /// `None` after a margin move (Spot is read again).
+    /// Tops up Spot for `fill`, idempotently: what Spot holds after, or `None` after a margin move.
     async fn fund_spot(
         &mut self,
         now: DateTime<Utc>,
@@ -308,8 +292,8 @@ impl AsterVenue {
         }
     }
 
-    /// Signs, persists and sends `fill`'s transfer once Spot holds its amount; `spot`, what
-    /// Spot holds as last read and spent since.
+    /// Signs, persists and sends once Spot holds the amount; `spot` is what it holds as last read,
+    /// less spending since.
     async fn deliver_one<S: FillSource>(
         &mut self,
         core: &mut DeliveryCore,
@@ -322,8 +306,7 @@ impl AsterVenue {
         if !core.turn(&mut self.send_at, &key) {
             return Ok(false);
         }
-        // Signed only once Spot holds the amount, so the whole nonce window is left for
-        // sending.
+        // Signed only once Spot holds the amount, leaving the whole nonce window for sending.
         let now = core.now();
         *spot = self.fund_spot(now, fill, *spot).await?;
         let nonce = self.nonce(now);
@@ -347,8 +330,7 @@ impl AsterVenue {
         let key = id.to_string();
         let now = core.now();
         if let (None, Some(transfer)) = (fill, delivery.transfer_id.clone()) {
-            // Fills listed after a resync or a restart are the open ones: this one may have
-            // ended with this transfer, and the server's answer to the report tells.
+            // An unlisted fill may have ended with this transfer: the report's answer tells.
             if core.report_due(&key)
                 && let Some(outcome) = core.report(source, id, &transfer).await
             {
@@ -372,8 +354,7 @@ impl AsterVenue {
             let signed_at = micros(delivery.nonce);
             let late = fill.deliver_by.is_none_or(|by| by - now <= SEND_MARGIN);
             if now >= signed_at + WINDOW || late {
-                // Past its window Aster refuses these bytes; an attempted one may have
-                // executed, and another request for the fill could pay twice.
+                // Past its window Aster refuses these bytes; an attempted one may have executed.
                 let attempted = delivery.attempted;
                 delivery.outcome = Some(if attempted {
                     DeliveryOutcome::Unknown
@@ -385,7 +366,7 @@ impl AsterVenue {
                     tracing::warn!(
                         fill = %id,
                         client_id = %aster::client_id(id),
-                        "Aster never answered this transfer; not signed again: report its transferId if the account's history shows it"
+                        "Aster never answered this transfer: report its transferId if the account history shows it"
                     );
                 } else {
                     tracing::warn!(fill = %id, "too close to the delivery deadline, transfer not sent");
@@ -401,11 +382,8 @@ impl AsterVenue {
             core.record(deliveries, delivery.clone()).await?;
             let transfer = match self.send(&delivery).await {
                 Ok(transfer) => transfer,
-                // Only a first send's refusal is final: after a lost answer, the earlier
-                // send may have executed, and the resend's refusal says nothing of it.
+                // Only a first send's refusal is final: an earlier send may have executed.
                 Err(DeliveryError::Refused(refused)) if first => {
-                    // A private account or Spot short: left to its refund, never signed
-                    // again.
                     delivery.outcome = Some(DeliveryOutcome::Refused);
                     core.record(deliveries, delivery).await?;
                     tracing::warn!(fill = %id, %refused, "transfer refused");
@@ -452,9 +430,8 @@ impl DeliveryVenue for AsterVenue {
         self.settle_one(core, source, delivery, fill, deliveries).await
     }
 
-    /// Signs and sends due fills whose payment is locked, one at a time, while each transfer
-    /// gets an answer from Aster. Spot is read once and each amount deducted here; it is read
-    /// again after a margin move.
+    /// Delivers due locked fills one at a time while each gets Aster's answer; Spot is read again
+    /// only after a margin move.
     async fn deliver<S: FillSource>(
         &mut self,
         core: &mut DeliveryCore,
@@ -485,9 +462,7 @@ fn query(fields: &[(&str, String)]) -> String {
 /// `msg` signed by `key` as Aster's `Message` at its transfer chain: `0x` and 130 hex digits.
 async fn sign(key: &SigningKey, msg: &str, now: DateTime<Utc>) -> Result<String, DeliveryError> {
     let verified = deliveries::aster_request(msg, key.address()).map_err(Error::from)?;
-    let clock: Clock = Arc::new(move || now);
-    let signature = key.sign(&verified, &clock).await?;
-    Ok(format!("0x{}", alloy_primitives::hex::encode(signature.as_bytes())))
+    sign_at(key, &verified, now).await
 }
 
 /// Microseconds as a time.
@@ -495,8 +470,7 @@ fn micros(micros: u64) -> DateTime<Utc> {
     DateTime::from_timestamp_micros(i64::try_from(micros).unwrap_or(i64::MAX)).unwrap_or_default()
 }
 
-/// A decimal USDT amount (`"12.5"`) in base units, digits beyond the eighteenth decimal dropped
-/// (rounded down: never more than Spot holds); `None` for any other text.
+/// A decimal USDT amount in base units, rounded down past 18 decimals; `None` for other text.
 fn units(text: &str) -> Option<U256> {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());

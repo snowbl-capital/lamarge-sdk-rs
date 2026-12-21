@@ -20,8 +20,6 @@ fn withdraw(
     check_margin_withdrawal(raw, venue, OWNER, destination, units(amount), fixtures::now(), None)
 }
 
-/// `intents.test.ts` "withdrawal pins exact schema and prevents external destinations or fee
-/// changes", for Polymarket and Hyperliquid.
 #[test]
 fn a_withdrawal_pins_its_destination_amount_and_fee() {
     let pm = |raw: &Value, amount: u128| withdraw(raw, &VenueId::Polymarket, OWNER, amount);
@@ -84,8 +82,6 @@ fn a_withdrawal_pins_its_destination_amount_and_fee() {
     );
 }
 
-/// `withdraw.test.ts` "an Aster withdrawal is refused before any request": the flows' check
-/// signs no Aster `Action`.
 #[test]
 fn aster_and_gmx_withdrawals_are_unsupported() {
     for venue in [VenueId::Aster, VenueId::Gmx, VenueId::Lighter] {
@@ -118,7 +114,6 @@ fn operation(account: &str, amount: &str, to: &str) -> Value {
     })
 }
 
-/// `send.test.ts` "a Polymarket send is checked by rebuilding the hash its wallet is shown".
 #[test]
 fn a_polymarket_send_is_checked_by_rebuilding_its_hash() {
     let pm = |raw: &Value, amount: u128| send(raw, &VenueId::Polymarket, MAKER, amount);
@@ -178,9 +173,6 @@ fn a_polymarket_send_is_checked_by_rebuilding_its_hash() {
     );
 }
 
-/// `send.test.ts` "a Hyperliquid send names its recipient, mainnet and the two dexes" and
-/// "trade.xyz pays a Hyperliquid send only when asked" (see also
-/// `trade_xyz_pays_only_when_asked`).
 #[test]
 fn a_hyperliquid_send_names_its_recipient_mainnet_and_the_two_dexes() {
     let hl =
@@ -232,7 +224,6 @@ fn aster_send(id: &str, to: Address, amount: &str) -> Value {
     fixtures::aster_request(&fields, 1666)
 }
 
-/// `send.test.ts` "an Aster send carries a send's own id, never a fill's or a margin move's".
 #[test]
 fn an_aster_send_carries_a_sends_own_id() {
     let id = format!("s{}", "ab".repeat(16));
@@ -276,7 +267,6 @@ fn an_aster_send_carries_a_sends_own_id() {
     assert_eq!(aster(&bsc, five).unwrap_err().detail, details::DOMAIN);
 }
 
-/// `send.test.ts` "signing times read each venue's own unit".
 #[test]
 fn signing_times_read_each_venues_own_unit() {
     let aster = aster_send(&format!("s{}", "ab".repeat(16)), MAKER, "5");
@@ -342,9 +332,6 @@ fn a_withdrawals_cost_is_its_signed_amount() {
 
 const USDT: u128 = 1_000_000_000_000_000_000;
 
-/// `aster.test.ts`'s Aster withdrawal of 10 USDT after a 0.11 USDT fee, by [`OWNER`] at [`NOW`],
-/// its message's `patch` fields replaced.
-/// Signed at the id of the chain it names, as Aster takes it.
 fn action(patch: &Value) -> Value {
     let mut message = json!({
         "type": "Withdraw", "destination": OWNER, "destination Chain": "BSC", "token": "USDT",
@@ -389,8 +376,6 @@ fn aster_withdraw(
     check_withdrawal(raw, &VenueId::Aster, OWNER, destination, units(amount), fixtures::now(), None)
 }
 
-/// `aster.test.ts` "an Aster withdrawal is pinned to the account, BSC, USDT, a bounded fee and a
-/// fresh nonce": the public check accepts it as the TypeScript SDK does.
 #[test]
 fn an_aster_withdrawal_is_pinned_to_the_account_bsc_usdt_a_bounded_fee_and_a_fresh_nonce() {
     let ten = 10 * USDT;
@@ -469,8 +454,6 @@ fn an_aster_withdrawal_nonce_is_within_sixty_seconds_exactly_and_its_fee_two_usd
     assert_eq!(aster_withdraw(&more, OWNER, ten).unwrap_err().detail, details::FEE);
 }
 
-/// `send.test.ts` "trade.xyz pays a Hyperliquid send only when asked" and `withdraw.test.ts` "a
-/// standard Hyperliquid account withdraws from trade.xyz as asked".
 #[test]
 fn trade_xyz_pays_only_when_asked() {
     let xyz = Some(&Dex::Xyz);

@@ -34,8 +34,7 @@ impl Takes<'_> {
         history(self.inner, self.auth, &ops::GET_TAKE_HISTORY, &capped(page)).await
     }
 
-    /// Every take, newest first, reading pages of `page_size` (clamped to `1..=100`) as
-    /// consumed. The stream owns what it needs, so it outlives the handle.
+    /// Every take, newest first, in pages of `page_size` (clamped to `1..=100`).
     pub fn history_stream(
         &self,
         page_size: u16,
@@ -47,14 +46,8 @@ impl Takes<'_> {
 
 /// `page` with its limit lowered to what take history allows.
 fn capped(page: &PageRequest) -> PageRequest {
-    let limited = match page.limit() {
-        Some(limit) => PageRequest::first(limit.min(TAKE_PAGE_MAX)),
-        None => PageRequest::default(),
-    };
-    match page.cursor() {
-        Some(cursor) => limited.after(cursor.clone()),
-        None => limited,
-    }
+    let limit = page.limit.map(|limit| limit.min(TAKE_PAGE_MAX));
+    PageRequest { after: page.after.clone(), limit }
 }
 
 #[cfg(test)]

@@ -1,8 +1,6 @@
-//! Direct operations its owner sends itself, recorded and followed by LaMarge, which relays
-//! nothing there: a deposit from a wallet into its own chain's escrow venue, or a GMX withdrawal.
-//! [`Session::direct_transfer`](crate::Session::direct_transfer) runs one;
-//! [`Session::move_funds_with`](crate::Session::move_funds_with) runs a GMX withdrawal for a move
-//! from GMX.
+//! Direct operations the owner sends itself, recorded and followed by LaMarge, which relays
+//! nothing: a wallet deposit into its chain's escrow venue, or a GMX withdrawal.
+//! [`Session::direct_transfer`](crate::Session::direct_transfer) runs one.
 
 use alloy_primitives::{Address, B256};
 use serde::{Deserialize, Serialize};
@@ -17,8 +15,7 @@ use crate::{
     types::{Amount, ClientId, MoveId, VenueId},
 };
 
-/// `POST /v1/direct`: an operation's terms, the same `client_operation_id` and terms finding it
-/// again.
+/// `POST /v1/direct`: an operation's terms, idempotent by `client_operation_id`.
 ///
 /// Persist it before the first call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,13 +34,8 @@ pub struct DirectRequest {
 
 impl DirectRequest {
     /// `amount` of `token` from `owner`'s wallet into `recipient`'s account on escrow venue
-    /// `venue` (Hyperliquid, Polymarket, GMX), crediting at least `min_out`: the venue's own
-    /// token whole (`min_out == amount`), or on Polymarket Polygon's native USDC, at least one
-    /// cent, converted by the escrow into at least its
-    /// [`conversion_minimum`](crate::flows::conversion_minimum) of pUSD.
-    ///
-    /// The venue must advertise direct deposits (`EscrowChain::direct_deposit`), checked when the
-    /// deposit runs.
+    /// `venue`, crediting at least `min_out`, as [`check_direct_amounts`] allows. The venue must
+    /// advertise direct deposits (`EscrowChain::direct_deposit`), checked when the deposit runs.
     ///
     /// # Errors
     ///
@@ -73,9 +65,7 @@ impl DirectRequest {
         Ok(request)
     }
 
-    /// The checks [`Self::deposit`] makes, also for a request read back from storage: a deposit
-    /// into an escrow venue, or GMX's withdrawal to its owner, with amounts
-    /// [`check_direct_amounts`] takes.
+    /// The checks [`Self::deposit`] makes, also for a request read back from storage.
     pub(crate) fn validate(&self) -> Result<()> {
         let escrow_venue = deployments::chain(&self.venue).is_some()
             && !deployments::is_venue_settled(&self.venue);
@@ -87,7 +77,7 @@ impl DirectRequest {
                 false
             }
             _ => {
-                let message = "a direct deposit into an escrow venue, or a GMX withdrawal";
+                let message = "unsupported direct operation";
                 return Err(Error::InvalidRequest(message.into()));
             }
         };
@@ -143,8 +133,8 @@ impl Directs<'_> {
         self.inner.send(Call::new(&ops::GET_DIRECT_FUNDING).segment(id), self.auth).await
     }
 
-    /// Fences the operation before its owner is asked to send it; sent once, never retried. After
-    /// a lost answer, never ask again.
+    /// Fences the operation before its owner is asked to send it; never retried. After a lost
+    /// answer, never ask again.
     pub async fn fence(&self, id: Uuid) -> Result<DirectOperation> {
         let call = Call::new(&ops::FENCE_DIRECT).segment(id).json(&Report { tx_hash: None })?;
         self.inner.send(call, self.auth).await

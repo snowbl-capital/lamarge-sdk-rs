@@ -34,7 +34,7 @@ pub(crate) fn domain() -> Eip712Domain {
 
 /// A `HyperCore` `sendAsset`: to the sender's own HyperEVM address through USDC's system address
 /// (a withdrawal), or to another account (a send).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct SendAsset {
     pub(crate) hyperliquid_chain: String,
     /// USDC's system address for a withdrawal, else the recipient, lowercase.

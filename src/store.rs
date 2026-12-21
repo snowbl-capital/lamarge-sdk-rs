@@ -1,5 +1,4 @@
-//! Persistence for in-flight operations: signatures saved before submission, transfer pointers
-//! and results, so an interrupted flow resumes instead of signing twice.
+//! Persistence for in-flight operations, so an interrupted flow resumes instead of signing twice.
 
 use std::{
     collections::HashMap,
@@ -20,20 +19,15 @@ use crate::{Error, Result, error::StoreError, types::EscrowEnvironment};
 /// The future a [`Store`] method returns.
 pub type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 
-/// A key-value backend for the SDK's records.
-///
-/// Values are opaque bytes the SDK writes (versioned JSON). One store may serve several
-/// environments and signers: the SDK namespaces its keys. Methods added later get default bodies.
+/// A key-value backend for the SDK's records (opaque versioned JSON, keys namespaced by the SDK).
 ///
 /// # Contract
 ///
 /// - One writer process per store.
 /// - `save` is durable when it returns `Ok`; `delete` of an absent key is `Ok`.
-/// - **Operations stay ordered across cancellation.** A future dropped after its operation
-///   started (a blocking write handed to another thread, a request in flight) must not let a
-///   later `load`, `save` or `delete` overtake it: the later operation waits until the earlier
-///   one has completed or been abandoned. Otherwise a stale write from a dropped flow could
-///   overwrite the record of its retry.
+/// - **Operations stay ordered across cancellation.** A dropped future's started operation must
+///   complete or be abandoned before a later one runs, or a stale write could overwrite its retry's
+///   record.
 pub trait Store: Send + Sync + 'static {
     /// The value under `key`, if any.
     fn load<'a>(&'a self, key: &'a str) -> StoreFuture<'a, Option<Vec<u8>>>;
@@ -43,15 +37,10 @@ pub trait Store: Send + Sync + 'static {
     fn delete<'a>(&'a self, key: &'a str) -> StoreFuture<'a, ()>;
 }
 
-/// The persistence context of sessions: a [`Store`] plus the per-key locks every store-backed
-/// flow section takes.
+/// A [`Store`] plus the per-key locks of store-backed flows. Clones share both; sessions sharing
+/// persistence must share one journal, never two over one backend.
 ///
-/// Cheap to clone; clones share the backend and the locks. Sessions that share persistence must
-/// share one journal (clone it), never two journals over one backend, or their locks would not
-/// exclude each other.
-///
-/// Withdrawal outcomes, transfer pointers and markers stay by design, so the same request keeps
-/// finding its outcome: size or rotate the journal accordingly.
+/// Outcomes, pointers and markers are kept by design: size or rotate the journal accordingly.
 #[derive(Clone)]
 pub struct Journal {
     inner: Arc<JournalInner>,
@@ -75,8 +64,7 @@ impl Journal {
 }
 
 impl Journal {
-    /// Holds `key`'s lock until the guard drops: one flow section per key at a time across every
-    /// clone of this journal.
+    /// One flow section per key at a time across every clone.
     pub(crate) async fn lock(&self, key: &str) -> KeyGuard {
         self.inner.locks.lock(key).await
     }
@@ -106,9 +94,7 @@ impl fmt::Debug for Journal {
     }
 }
 
-/// The key of `record` for `signer` in `environment`: `"{environment}/{signer}/{record}"`, the
-/// address in lowercase hex. One store then serves several environments and keys without one's
-/// outcome answering another's request.
+/// `"{environment}/{signer}/{record}"`, the address lowercase hex.
 pub(crate) fn scoped_key(environment: EscrowEnvironment, signer: Address, record: &str) -> String {
     format!("{environment}/{signer:#x}/{record}")
 }
@@ -139,9 +125,7 @@ impl KeyedLocks {
     }
 }
 
-/// An in-memory store, for tests and processes that need no recovery after a restart.
-///
-/// Not `Clone`: share it through a [`Journal`].
+/// An in-memory store, without recovery after a restart. Share it through a [`Journal`].
 #[derive(Debug, Default)]
 pub struct MemoryStore {
     values: Mutex<HashMap<String, Vec<u8>>>,
@@ -175,17 +159,13 @@ impl Store for MemoryStore {
     }
 }
 
-/// A directory of record files: one file per key, written atomically and durably.
-///
-/// A file's name is the hex keccak-256 of its key (64 characters, within every file system's name
-/// limit); the file holds the value.
-/// `open` locks `<dir>/.lock` for the store's life, so a second store over the same directory —
-/// in this process or another — fails to open. Operations run on Tokio's blocking pool, in the
-/// order they were issued, even when their futures are dropped.
+/// A directory of record files, each named by its key's hex keccak-256, written atomically and
+/// durably. `open` locks `<dir>/.lock` for the store's life. Operations run in issue order, even
+/// when their futures are dropped.
 pub struct FileStore {
     inner: Arc<FileInner>,
-    /// Orders operations: taken before blocking work starts and released when it ends, also when
-    /// the caller's future was dropped in between.
+    /// Held from before the blocking work starts until it ends, even if the caller's future
+    /// dropped.
     gate: Arc<AsyncMutex<()>>,
 }
 
@@ -280,8 +260,7 @@ impl FileInner {
         }
     }
 
-    /// Makes a rename or removal durable. Directories cannot be opened as files on Windows,
-    /// where the rename itself is durable once it returns.
+    /// Makes a rename or removal durable (a no-op on Windows, where the rename is durable).
     fn sync_dir(&self) -> io::Result<()> {
         #[cfg(unix)]
         File::open(&self.dir)?.sync_all()?;

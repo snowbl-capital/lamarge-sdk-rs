@@ -16,7 +16,6 @@ fn edited(venue: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<Venue> 
     })
 }
 
-/// `session.ts` `checkDeployment`: the environment comes from the escrows the API names.
 #[test]
 fn the_environment_comes_from_the_listed_escrows() {
     assert_eq!(check_deployment(&fixtures::venues(), None).unwrap(), EscrowEnvironment::Production);
@@ -70,9 +69,6 @@ fn settlement_is_as_pinned_and_an_escrow_venue_is_enabled() {
     assert_eq!(refused(&none, None), details::NO_ESCROW_VENUE);
 }
 
-/// `consents.test.ts` "a listed permit domain and wallet token are the pinned ones, and none
-/// on a venue settled inside itself", `deployments.test.ts` (escrows of either environment,
-/// a venue settled inside itself keeps its one domain).
 #[test]
 fn a_listed_chain_is_the_pinned_one() {
     let accepted = [

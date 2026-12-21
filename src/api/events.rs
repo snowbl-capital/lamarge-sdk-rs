@@ -24,8 +24,7 @@ impl PublicEvents<'_> {
         self.inner.send(call, None).await
     }
 
-    /// The public journal as a live [`EventStream`]. Lazy: nothing is sent before the first
-    /// poll. The stream owns what it needs, so it outlives the handle.
+    /// The public journal as a live [`EventStream`]; nothing is sent before the first poll.
     pub fn subscribe(&self) -> EventStream {
         EventStream::new(Arc::clone(self.inner), None)
     }
@@ -45,9 +44,8 @@ impl Events<'_> {
         self.inner.send(call, self.auth).await
     }
 
-    /// The reader's journal as a live [`EventStream`]. Lazy: nothing is sent before the first
-    /// poll. The stream owns what it needs, so it outlives the handle; it follows renewals of a
-    /// session's token and ends on sign-out.
+    /// The reader's journal as a live [`EventStream`]; nothing is sent before the first poll. It
+    /// follows token renewals and ends on sign-out.
     pub fn subscribe(&self) -> EventStream {
         EventStream::new(Arc::clone(self.inner), self.auth.cloned())
     }

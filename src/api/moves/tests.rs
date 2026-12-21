@@ -87,9 +87,6 @@ async fn every_call_sends_its_terms_with_the_session() {
     assert_eq!(sent, json!({"unallocated": "0"}));
 }
 
-/// A narrowed quote names the providers it keeps only, in this crate's order, the venue origins
-/// only with Relay, and none for LaMarge's makers alone; one this crate does not carry out is
-/// refused before any request.
 #[tokio::test]
 async fn a_narrowed_quote_names_its_providers_only() {
     use BridgeProvider::{CctpFast, CctpStandard, Relay};

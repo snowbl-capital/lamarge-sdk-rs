@@ -1,13 +1,11 @@
-//! The Polygon wallet conversion: native USDC converted into pUSD by the payer's own
-//! transactions (an `approve` when the allowance is short, then the convert call) before a
-//! wallet-funded transfer from Polymarket takes. Each transaction is journalled before it is
-//! asked and once it has a hash, so it is never asked twice.
+//! The Polygon wallet conversion of native USDC into pUSD by the payer's own transactions, before a
+//! wallet-funded transfer from Polymarket. Each transaction is journalled, never asked twice.
 
 use alloy_primitives::{Address, B256, U256, address};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::records;
+use super::{records, status};
 use crate::{
     Error, Result, SendError, SendStatus, Session, Transaction, TransactionSender,
     deployments::{self, POLYMARKET},
@@ -30,27 +28,25 @@ pub const POLYGON_USDC: Address = match POLYMARKET.wallet_token {
 };
 /// The least native USDC a conversion converts: one cent.
 pub(super) const LEAST_CONVERTED: u64 = 10_000;
-/// How far ahead a conversion's deadline may be: the server's 30 minutes and 15 seconds of skew.
+/// The server's 30 minutes plus 15 s of skew.
 pub(super) const DEADLINE_WINDOW_SECONDS: i64 = 1_815;
 /// `approve(address,uint256)`.
 pub(super) const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
 /// The escrow's `convert(uint256 amountIn, uint256 minOut, uint256 nonce, uint256 deadline)`.
 pub(super) const CONVERT: [u8; 4] = [0x32, 0x0a, 0x91, 0xb1];
 
-/// The least pUSD the escrow lets a conversion of `amount_in` native USDC return:
-/// `⌈amount_in × 9 995 / 10 000⌉`; `None` on overflow.
+/// The least pUSD a conversion of `amount_in` returns: `⌈amount_in × 9 995 / 10 000⌉`; `None` on
+/// overflow.
 pub fn conversion_minimum(amount_in: Amount) -> Option<Amount> {
     let scaled = amount_in.get().checked_mul(U256::from(deployments::WALLET_SWAP_MIN_BPS))?;
     Some(Amount::new(scaled.div_ceil(U256::from(10_000u16))))
 }
 
-/// The Polygon conversion `chain` advertises is the pinned one: [`POLYGON_FUNDING_CONVERTER`],
-/// [`POLYGON_USDC`] of six decimals, and the escrow's floor.
+/// Checks `chain`'s conversion is the pinned one.
 ///
 /// # Errors
 ///
-/// `Verification(Unsupported)` when `chain` advertises no conversion, `Verification(Differs)`
-/// when it advertises another.
+/// `Verification(Unsupported)` when there is none, `Verification(Differs)` when it differs.
 pub fn check_conversion_capability(chain: &EscrowChain) -> Result<()> {
     let capability = chain
         .wallet_funding
@@ -64,9 +60,8 @@ pub fn check_conversion_capability(chain: &EscrowChain) -> Result<()> {
     if pinned { Ok(()) } else { Err(differs(details::WALLET_FUNDING).into()) }
 }
 
-/// A conversion funding a wallet-funded transfer from Polymarket: `amount_in` native USDC into
-/// at least `min_out` pUSD, the transfer's `amount_in`. `min_out` must be at least 99.95 % of
-/// `amount_in`, rounded up, and `amount_in` at least 0.01 USDC.
+/// `amount_in` native USDC into at least `min_out` pUSD (the transfer's `amount_in`); `min_out` at
+/// least 99.95 % of `amount_in` rounded up, `amount_in` at least 0.01 USDC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversionTerms {
     amount_in: Amount,
@@ -79,8 +74,7 @@ impl ConversionTerms {
         Self { amount_in, min_out }
     }
 
-    /// The most native USDC whose conversion floor is `min_out` pUSD: `⌊min_out × 10 000 /
-    /// 9 995⌋`. Use it to fund a transfer of `min_out` and quote what the owner spends.
+    /// The most native USDC whose conversion floor is `min_out`: `⌊min_out × 10 000 / 9 995⌋`.
     pub fn covering(min_out: Amount) -> Option<Self> {
         let bps = U256::from(deployments::WALLET_SWAP_MIN_BPS);
         let amount_in = min_out.get().checked_mul(U256::from(10_000u16))? / bps;
@@ -114,7 +108,7 @@ pub struct ConversionPreview {
     pub payer: Address,
     /// Its native USDC balance, in base units.
     pub balance: Amount,
-    /// Whether an `approve` is sent before the convert call: the escrow's allowance is short.
+    /// Whether an `approve` comes first.
     pub approval: bool,
     /// How many transactions: 1, or 2 with the `approve`.
     pub transactions: u8,
@@ -123,13 +117,12 @@ pub struct ConversionPreview {
 }
 
 impl Session {
-    /// What converting `terms` from the session's wallet would ask the sender for, without
-    /// asking: the chain, whether an `approve` comes first, and whether the balance covers it.
+    /// What converting `terms` would ask the sender for, without asking.
     ///
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] for terms the escrow refuses; `Verification(..)` when the
-    /// conversion is unavailable or its pinned deployment differs.
+    /// conversion is unavailable or differs from the pins.
     pub async fn conversion_preview(&self, terms: &ConversionTerms) -> Result<ConversionPreview> {
         if !terms.valid() {
             return Err(Error::InvalidRequest("conversion below the escrow's floor".into()));
@@ -149,8 +142,7 @@ impl Session {
     }
 }
 
-/// The transfer's conversion is the request's: both or neither, its terms, from Polymarket's
-/// wallet, its floor kept.
+/// Both or neither, its terms, from Polymarket's wallet, its floor kept.
 pub(super) fn check_conversion(
     intent: &TransferIntent,
     requested: Option<&ConversionTerms>,
@@ -185,8 +177,7 @@ pub(super) enum Progress {
     NotSent,
 }
 
-/// A conversion's terms, journalled under `conversion:{id}:terms` and
-/// `conversion-intent:{transfer id}`: a conversion answered with others stops.
+/// A conversion's journalled terms: one answered with others stops.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Terms {
     id: Uuid,
@@ -198,8 +189,7 @@ struct Terms {
     deadline: Amount,
 }
 
-/// A transaction asked of the sender: saved before asking, with its hash once returned;
-/// `refused` once the sender said it sent nothing.
+/// A transaction asked of the sender, journalled before asking.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Asked {
     hash: Option<B256>,
@@ -213,8 +203,7 @@ struct Report {
     tx_hash: Option<B256>,
 }
 
-/// One pass of the transfer's conversion: prepares it (idempotent), checks it, and sends what it
-/// still needs.
+/// One pass: prepares the conversion (idempotent), checks it, and sends what it still needs.
 pub(super) async fn convert(
     session: &Session,
     intent: &TransferIntent,
@@ -264,7 +253,7 @@ pub(super) async fn convert(
         && !asked.refused
     {
         // Asked with no answer recorded: only the sender knows whether it went.
-        match status(sender, &ids.1).await {
+        match status(Some(sender), &ids.1).await {
             SendStatus::Sent(hash) => asked.hash = Some(hash),
             SendStatus::NotSent => asked.refused = true,
             _ => return Ok(Progress::Waiting),
@@ -292,7 +281,6 @@ pub(super) async fn convert(
         return Err(stale(details::DEADLINE).into());
     }
 
-    // The capability, the escrow and the balance, read fresh before anything is asked.
     if check_capability(session).await? != terms.escrow {
         return Err(differs(details::ESCROW).into());
     }
@@ -308,8 +296,7 @@ pub(super) async fn convert(
     send_convert(session, intent, sender, &terms, &sent_key, ids.1, fence).await
 }
 
-/// The convert call, journalled before it is asked; fenced first while the conversion is only
-/// prepared.
+/// Journalled before it is asked; fenced first while only prepared.
 async fn send_convert(
     session: &Session,
     intent: &TransferIntent,
@@ -322,7 +309,7 @@ async fn send_convert(
     let journal = session.journal();
     records::save(journal, sent_key, &Asked::default(), false).await?;
     if fence {
-        // The fence comes before the prompt; after a lost answer, no prompt follows.
+        // After a lost fence answer, no prompt follows.
         let call = Call::new(&ops::FENCE_TRANSFER_CONVERSION)
             .segment(intent.id)
             .json(&Report { tx_hash: None })?;
@@ -351,8 +338,7 @@ async fn send_convert(
     }
 }
 
-/// The escrow's allowance, asked once: an `approve` sent or of unknown outcome is waited for
-/// until the allowance shows it.
+/// An `approve` sent or of unknown outcome is waited for until the allowance shows it.
 async fn approve(
     session: &Session,
     sender: &dyn TransactionSender,
@@ -365,7 +351,7 @@ async fn approve(
         if asked.hash.is_some() {
             return Ok(Progress::Waiting);
         }
-        match status(sender, id).await {
+        match status(Some(sender), id).await {
             SendStatus::Sent(hash) => {
                 records::save(journal, key, &Asked { hash: Some(hash), refused: false }, true)
                     .await?;
@@ -376,10 +362,7 @@ async fn approve(
         }
     }
     records::save(journal, key, &Asked::default(), false).await?;
-    let mut data = APPROVE.to_vec();
-    data.extend_from_slice(&[0; 12]);
-    data.extend_from_slice(terms.escrow.as_slice());
-    data.extend_from_slice(&terms.amount_in.get().to_be_bytes::<32>());
+    let data = approve_data(terms.escrow, terms.amount_in);
     match sender.send(transaction(id.to_owned(), POLYGON_USDC, data)).await {
         Ok(hash) => {
             records::save(journal, key, &Asked { hash: Some(hash), refused: false }, true).await?;
@@ -397,13 +380,17 @@ async fn approve(
     }
 }
 
-fn transaction(id: String, to: Address, data: Vec<u8>) -> Transaction {
-    Transaction { id, chain_id: POLYMARKET.id, to, data, value: U256::ZERO }
+/// `approve(spender, amount)`'s calldata.
+pub(super) fn approve_data(spender: Address, amount: Amount) -> Vec<u8> {
+    let mut data = APPROVE.to_vec();
+    data.extend_from_slice(&[0; 12]);
+    data.extend_from_slice(spender.as_slice());
+    data.extend_from_slice(&amount.get().to_be_bytes::<32>());
+    data
 }
 
-/// What the sender knows of `id`; a failed lookup knows nothing.
-async fn status(sender: &dyn TransactionSender, id: &str) -> SendStatus {
-    sender.status(id).await.unwrap_or(SendStatus::Unknown)
+fn transaction(id: String, to: Address, data: Vec<u8>) -> Transaction {
+    Transaction { id, chain_id: POLYMARKET.id, to, data, value: U256::ZERO }
 }
 
 async fn report(session: &Session, intent: &TransferIntent, hash: Option<B256>) -> Result<()> {
@@ -413,8 +400,6 @@ async fn report(session: &Session, intent: &TransferIntent, hash: Option<B256>) 
     session.transport().send::<WalletConversion>(call, session.auth()).await.map(drop)
 }
 
-/// The prepared conversion on the pinned deployment: Polygon, the environment's escrow, the
-/// session's address, native USDC and the pinned converter.
 fn pinned(session: &Session, conversion: &WalletConversion) -> Result<Terms> {
     let escrow = deployments::escrow(POLYMARKET.id, session.escrow_environment());
     let ok = conversion.chain_id == Some(POLYMARKET.id)
@@ -454,7 +439,6 @@ async fn check_capability(session: &Session) -> Result<Address> {
     Ok(chain.escrow)
 }
 
-/// The native USDC balance and allowance of a fresh, checked wallet read on `escrow`.
 fn convertible(
     session: &Session,
     funds: &crate::model::WalletFunding,

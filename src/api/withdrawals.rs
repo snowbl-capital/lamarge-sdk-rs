@@ -14,8 +14,7 @@ use crate::{
 };
 
 impl Withdrawals<'_> {
-    /// The chains the session's account on `venue` (Aster) can withdraw to, each with its own
-    /// limit and fee, read from the venue now (`GET /v1/withdrawals/chains`).
+    /// The chains `venue` (Aster) can withdraw to, each with its limit and fee, read now.
     pub async fn chains(&self, venue: &VenueId) -> Result<WithdrawalChains> {
         let call = Call::new(&ops::GET_WITHDRAWAL_CHAINS).query("venue", venue);
         self.inner.send(call, self.auth).await
@@ -26,8 +25,7 @@ impl Withdrawals<'_> {
         history(self.inner, self.auth, &ops::GET_WITHDRAWAL_HISTORY, page).await
     }
 
-    /// Every withdrawal, newest first, reading pages of `page_size` (clamped to `1..=500`) as
-    /// consumed. The stream owns what it needs, so it outlives the handle.
+    /// Every withdrawal, newest first, in pages of `page_size` (clamped to `1..=500`).
     pub fn history_stream(
         &self,
         page_size: u16,

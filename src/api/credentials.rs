@@ -17,8 +17,7 @@ use crate::{
     types::QuoteIdentityId,
 };
 
-/// A maker credential to create: a bearer bound to one quote identity and quote signer, never
-/// able to move capital.
+/// A maker credential: a bearer bound to one quote identity and signer, never able to move capital.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialRequest {
     name: String,
@@ -28,8 +27,8 @@ pub struct CredentialRequest {
 }
 
 impl CredentialRequest {
-    /// A credential named `name` (1 to 80 characters, not blank) for `quote_signer` (nonzero),
-    /// valid for `expires_in` (1 second to 90 days), with scopes read, quote and cancel.
+    /// A credential `name` (1 to 80 characters) for `quote_signer` (nonzero), valid `expires_in` (1
+    /// s to 90 days), scopes read, quote and cancel.
     pub fn new(name: impl Into<String>, quote_signer: Address, expires_in: Duration) -> Self {
         Self {
             name: name.into(),
@@ -87,9 +86,8 @@ impl Credentials<'_> {
         Ok(created)
     }
 
-    /// Replaces a credential's token, valid for `expires_in` (1 second to 90 days), keeping its
-    /// identity and quote signer; the previous token stops working and the identity's quotes
-    /// and lease end. Works on expired, not revoked, credentials.
+    /// Replaces a credential's token for `expires_in` (1 s to 90 days), keeping identity and
+    /// signer; the old token, quotes and lease end. Works on expired, not revoked, credentials.
     pub async fn rotate(
         &self,
         id: QuoteIdentityId,

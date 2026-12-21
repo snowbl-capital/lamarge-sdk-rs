@@ -1,5 +1,4 @@
-//! The transfer flow: one take from `from` to `to`, funded from the venue account by a
-//! withdrawal or from the escrow-chain wallet, recoverable from the journal.
+//! The transfer flow: one take, funded by a venue withdrawal or from the escrow-chain wallet.
 
 use std::time::Duration;
 
@@ -46,15 +45,11 @@ use crate::{
 
 /// How long a prepared, unsigned withdrawal may wait before its transfer is replaced.
 const STALE_PREPARATION_SECONDS: i64 = 45;
-/// How long a balance read stays fresh.
-pub(super) const FRESH_SECONDS: i64 = crate::funds::FRESH_MS / 1000;
 
-/// A transfer: `terms` traded by one take, funded first when the paying address lacks the
-/// funds. `id` names the transfer only: its takes are named by the server, also after a
-/// replacement.
+/// A transfer: `terms` traded by one take, funded first when the payer lacks the funds.
 ///
-/// Persist the whole request (it is serializable) before the first call, then run that same
-/// request again to resume: the same id with other terms is refused.
+/// Persist the request before the first call and run it again to resume; the same id with other
+/// terms is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferRequest {
     id: ClientId,
@@ -71,13 +66,11 @@ pub struct TransferRequest {
     /// A route's continuation: the first transfer it goes on from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) previous: Option<TransferId>,
-    /// A route's continuation of a delivery kept in escrow: it pays from the available balance
-    /// there, never from the GMX Account.
+    /// A continuation of a delivery kept in escrow: pays from the escrow's available balance.
     #[serde(skip)]
     pub(super) kept: bool,
 }
 
-/// Where a route's first transfer goes on to (`then`), in the route's terms.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Continues {
     pub(super) to: VenueId,
@@ -92,7 +85,7 @@ pub(super) struct Continues {
 
 impl Continues {
     /// The intent's `then` states these terms.
-    fn stated_by(&self, then: &model::TransferThen) -> bool {
+    pub(super) fn stated_by(&self, then: &model::TransferThen) -> bool {
         then.to == self.to
             && then.recipient == self.recipient
             && then.destination.clone().unwrap_or(Destination::Venue)
@@ -104,8 +97,7 @@ impl Continues {
 }
 
 impl TransferRequest {
-    /// A transfer of `terms` named `id`, reading every 2 s while funds or a permit arrive, for
-    /// up to 10 minutes each.
+    /// A transfer of `terms` named `id`, polling every 2 s for up to 10 minutes per wait.
     pub fn new(id: ClientId, terms: TradeTerms) -> Self {
         Self {
             id,
@@ -120,25 +112,21 @@ impl TransferRequest {
         }
     }
 
-    /// A route's continuation from a GMX stopover, `withdraw: whole`: its take pays from the GMX
-    /// Account the first take delivered into, never from the wallet, the account's free margin.
-    /// A direct transfer from GMX moves that wallet margin: it sends nothing.
+    /// `Whole` for a continuation from a GMX stopover: pays from the GMX Account, never the wallet.
     pub(super) fn withdraw(&self) -> Option<Withdraw> {
         let stopover = self.previous.is_some() && !self.kept && !self.terms.wallet_funding();
         (self.terms.from == VenueId::Gmx && stopover).then_some(Withdraw::Whole)
     }
 
-    /// Funds a wallet-funded transfer from Polymarket by converting native USDC first: the
-    /// terms' `amount_in` must be the conversion's `min_out`. Run it with
-    /// [`Session::transfer_with`] and the sender of the session's transactions.
+    /// Converts native USDC first; `amount_in` must be the conversion's `min_out`. Needs
+    /// [`Session::transfer_with`].
     #[must_use]
     pub fn conversion(mut self, terms: ConversionTerms) -> Self {
         self.conversion = Some(terms);
         self
     }
 
-    /// Attaches the transfer to move `id` (its replacements too), from the move's origin and
-    /// payer to its destination; the move's budget counts its take's `amount_in`.
+    /// Attaches the transfer and its replacements to move `id`.
     #[must_use]
     pub fn move_id(mut self, id: MoveId) -> Self {
         self.move_id = Some(id);
@@ -152,8 +140,7 @@ impl TransferRequest {
         self
     }
 
-    /// How long to wait for funds to arrive, and then for a permit to confirm, before
-    /// [`TransferOutcome::Pending`].
+    /// How long to wait for funds, then for a permit, before [`TransferOutcome::Pending`].
     #[must_use]
     pub fn arrival_timeout(mut self, timeout: Duration) -> Self {
         self.arrival_timeout = timeout;
@@ -165,8 +152,7 @@ impl TransferRequest {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum TransferOutcome {
-    /// The take is signed and submitted: its fills, as the server answered them (a take signed
-    /// at once with its withdrawal stays prepared until the funds arrive).
+    /// The take is submitted, with its fills.
     Filled {
         /// The transfer, the replacement that took if it was replaced.
         intent: TransferIntent,
@@ -190,68 +176,53 @@ pub enum PendingReason {
     ArrivalUnconfirmed,
     /// The escrow's permit has not confirmed within the arrival timeout.
     AuthorizationUnconfirmed,
-    /// The conversion's transactions are sent or of unknown outcome, not confirmed within the
-    /// arrival timeout. Nothing is asked again for them.
+    /// The conversion is sent or of unknown outcome, unconfirmed in time; it is not asked again.
     ConversionUnconfirmed,
-    /// The sender sent nothing for the conversion (the owner declined, a signature timed out,
-    /// gas was missing): running again asks again, for the same transaction.
+    /// The sender sent nothing for the conversion: running again asks again.
     ConversionNotSent,
-    /// The venue's answer to the withdrawal is unknown: it may have been sent. Never sign
-    /// another.
+    /// The venue's answer to the withdrawal is unknown. Never sign another.
     WithdrawalUnknown,
     /// The venue refused the withdrawal (`intent.withdrawal.error` says why).
     WithdrawalRefused,
-    /// The sender sent nothing for GMX's `transferOut` (the owner declined, a signature timed
-    /// out, gas was missing): running again asks again.
+    /// The sender sent nothing for GMX's `transferOut`: running again asks again.
     TransferOutNotSent,
-    /// Arbitrum never knew the `transferOut` sent for it, nor a replacement of it
-    /// (`intent.transfer_out`): dropped or replaced, it is never sent again by itself. If the
-    /// wallet replaced it, report the replacement with [`Transfers::report_transfer_out`]; if the
-    /// wallet shows it dropped, the GMX Account still holds the funds: delete the journal's
-    /// `transfer_out:{id}` record and run again, which sends another.
+    /// Arbitrum never knew the `transferOut` nor a replacement. Report a replacement with
+    /// [`Transfers::report_transfer_out`]; if it was dropped, delete the journal's
+    /// `transfer_out:{id}` record and run again.
     ///
     /// [`Transfers::report_transfer_out`]: crate::api::Transfers::report_transfer_out
     TransferOutUnknown,
 }
 
 impl Session {
-    /// Runs a transfer to its take: creates it (or resumes the one the journal names for the
-    /// request's id), funds it, then reserves, checks, signs, saves and submits its take.
+    /// Runs a transfer to its take: creates or resumes it, funds it, then reserves, checks, signs,
+    /// journals and submits the take.
     ///
     /// Funding by `from`:
-    /// - Hyperliquid or Polymarket margin: only the paying address's shortfall is withdrawn to
-    ///   it, once the book pays `min_out`; the take is signed with the withdrawal when the
-    ///   server plans so, else taken once the funds arrive.
-    /// - Wallet funds ([`Funding::Wallet`]): nothing is withdrawn; a shortfall stops before
-    ///   anything is signed, and the escrow's permit is signed first when needed.
-    /// - GMX margin: the payer sends its own `transferOut` to its address, through
-    ///   [`Self::transfer_with`]'s sender, once; the take waits until the plan sees it arrive.
+    /// - Hyperliquid or Polymarket margin: only the shortfall is withdrawn to the payer, once the
+    ///   book pays `min_out`.
+    /// - Wallet funds ([`Funding::Wallet`]): nothing is withdrawn; the escrow's permit is signed
+    ///   first when needed.
+    /// - GMX margin: the payer sends its own `transferOut` through [`Self::transfer_with`]'s
+    ///   sender.
     /// - Lighter or Aster: the take pays directly.
     ///
-    /// Every answer is checked against `request` first: the transfer's terms, its funding plan,
-    /// the withdrawal (to the session address, exactly the shortfall) and the take's payment.
-    ///
-    /// Running the same request again resumes: a submitted take returns its fills without any
-    /// signature, a saved signature is submitted again, and a withdrawal is never sent twice. A
-    /// transfer whose withdrawal went unsigned too long, or whose take expired unsigned, is
-    /// replaced with the same terms; a replaced take is never funded again.
+    /// Running the same request again resumes: nothing is signed or withdrawn twice. A transfer
+    /// whose withdrawal or take went unsigned too long is replaced with the same terms.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`] before any request for a combination the API refuses;
-    ///   `Verification(Unsupported)` for a venue or funding this release does not support;
-    ///   [`Error::TransactionSenderRequired`] for GMX venue funding without a sender.
-    /// - `Verification(Changed)` naming the term when the transfer is answered with other terms
-    ///   than `request`'s, or the wallet funds no longer cover it; `Verification(..)` when a
-    ///   check fails, with nothing signed.
+    ///   `Verification(Unsupported)` for an unsupported venue or funding;
+    ///   [`Error::TransactionSenderRequired`] for GMX funding without a sender.
+    /// - `Verification(..)` when an answer differs from `request` or a check fails; nothing is
+    ///   signed.
     ///
-    /// Waits that outlast the request's arrival timeout, and a withdrawal refused or of unknown
-    /// outcome, end in [`TransferOutcome::Pending`], not in an error.
+    /// Timeouts and a refused or unknown withdrawal end in [`TransferOutcome::Pending`].
     ///
     /// # Cancellation
     ///
-    /// Dropping the future is safe but not clean: a reserved, unsigned take stays until it
-    /// expires; the next run resumes from the journal.
+    /// Safe: a reserved, unsigned take stays until it expires; the next run resumes.
     ///
     /// # Examples
     ///
@@ -280,22 +251,14 @@ impl Session {
         run(self, request, None).instrument(span).await
     }
 
-    /// [`Self::transfer`], sending the transactions the request needs through `sender`: the
-    /// conversion of [`TransferRequest::conversion`], an `approve` first when the escrow's
-    /// allowance is short.
-    ///
-    /// Each transaction is journalled before it is asked, under a stable
-    /// [`Transaction::id`](crate::Transaction::id), and with its hash once returned. A run that
-    /// restarts never asks again for one it may have sent: it asks
-    /// [`TransactionSender::status`]. A sender that sent nothing ends the run
-    /// [`PendingReason::ConversionNotSent`]; one sent and not yet confirmed,
-    /// [`PendingReason::ConversionUnconfirmed`]. Run the same request with a sender again to
-    /// resume.
+    /// [`Self::transfer`], sending the conversion and any `approve` through `sender`. Each
+    /// transaction is journalled under a stable [`Transaction::id`](crate::Transaction::id) and
+    /// never asked again once possibly sent: a restart asks [`TransactionSender::status`].
     ///
     /// # Errors
     ///
-    /// As [`Self::transfer`]; `Verification(..)` when the prepared conversion is not the
-    /// request's or the pinned deployment's, or the native USDC balance no longer covers it.
+    /// As [`Self::transfer`]; `Verification(..)` when the conversion differs from the request or
+    /// the pins, or the native USDC balance no longer covers it.
     pub async fn transfer_with(
         &self,
         request: &TransferRequest,
@@ -346,12 +309,12 @@ struct ConversionInput {
 
 /// The transfer a request last became (`{ns}transfer:{client_transfer_id}`), kept after it fills.
 #[derive(Debug, Serialize, Deserialize)]
-struct TransferPointer {
-    intent: TransferId,
+pub(super) struct TransferPointer {
+    pub(super) intent: TransferId,
 }
 
-/// A transfer's withdrawal signature, saved before it is first submitted
-/// (`{ns}transfer-withdrawal:{intent id}`), deleted once its outcome is known.
+/// A withdrawal signature, journalled before it is first submitted, deleted once its outcome is
+/// known.
 #[derive(Debug, Serialize, Deserialize)]
 struct WithdrawalRecord {
     /// What it withdraws, in `from` base units.
@@ -360,8 +323,8 @@ struct WithdrawalRecord {
     signature: SignatureBytes,
 }
 
-/// A marker record: `renewal:{id}` (a replacement decided before the cancellation's answer) or
-/// `funded:{id}` (a replacement whose funding was already sent).
+/// `renewal:{id}`: a replacement decided before the cancellation's answer; `funded:{id}`: a
+/// replacement whose funding was already sent.
 #[derive(Debug, Serialize, Deserialize)]
 struct Marker {}
 
@@ -380,9 +343,8 @@ struct SignatureBody {
     signature: SignatureBytes,
 }
 
-/// A reserved take as recovery reads it (`GET /v1/takes/{id}`), and whether all its fills are
-/// unsigned reservations. A fill is one only when it states `signed_at: null`: a missing one is
-/// unproven.
+/// A reserved take as recovery reads it. A fill is an unsigned reservation only when it states
+/// `signed_at: null`.
 struct Recovered {
     prepared: TakePreparation,
     unsigned: bool,
@@ -413,8 +375,7 @@ pub(super) fn unsigned_reservation(fill: &Fill) -> bool {
         && fill.maker_claimed_at.is_none()
 }
 
-/// What the paying address holds for the take: `ready` now, `supplied` once a deposit address's
-/// sweep lands; with the balances read.
+/// What the payer holds: `ready` now, `supplied` once a deposit address's sweep lands.
 struct Funds {
     ready: U256,
     supplied: U256,
@@ -441,7 +402,6 @@ async fn run(
     sender: Option<&dyn TransactionSender>,
 ) -> Result<TransferOutcome> {
     validate(request)?;
-    // A conversion, and GMX margin, leave by a transaction the payer sends itself.
     let gmx_margin = !request.terms.wallet_funding() && request.terms.from == VenueId::Gmx;
     if (request.conversion.is_some() || gmx_margin) && sender.is_none() {
         return Err(Error::TransactionSenderRequired);
@@ -481,9 +441,8 @@ async fn run(
     }
 }
 
-/// Creates the transfer under `client_id` (idempotent) and records it as the request's latest
-/// under `pointer`; a replacement whose funding was already sent is marked so first, so a crash
-/// between the two writes never leaves a pointer to a transfer that looks unfunded.
+/// Creates the transfer (idempotent) and points the request at it. The funded marker is written
+/// first, so a crash never leaves a pointer to a transfer that looks unfunded.
 async fn post(
     session: &Session,
     request: &TransferRequest,
@@ -530,8 +489,8 @@ async fn post(
     Ok(intent)
 }
 
-/// The transfer a client id `retry:<id>` or `renew:<id>` follows, in the hyphenated form the SDKs
-/// write and LaMarge reads: the one it replaced, or succeeded once that one was dismissed.
+/// The transfer a client id `retry:<id>` or `renew:<id>` follows, `<id>` hyphenated as LaMarge
+/// reads it.
 fn followed(client_id: &ClientId) -> Option<TransferId> {
     let id = client_id.as_str();
     let id = id.strip_prefix("retry:").or_else(|| id.strip_prefix("renew:"))?;
@@ -539,10 +498,8 @@ fn followed(client_id: &ClientId) -> Option<TransferId> {
     id.parse().ok().filter(|_| id.len() == 36)
 }
 
-/// The continuation whose recorded `transferOut` brought to the wallet the funds `intent`, a
-/// whole continuation of a route from GMX, pays from: itself, or the one its replacements and
-/// successors follow back to in the same route, as LaMarge counts them, unless those funds were
-/// left in the wallet. `None` when there is none.
+/// The continuation whose recorded `transferOut` brought the funds `intent` pays from, following
+/// replacements back, unless those funds were left in the wallet.
 pub(super) async fn funding_source(
     session: &Session,
     intent: &TransferIntent,
@@ -567,14 +524,13 @@ pub(super) async fn funding_source(
 }
 
 /// Transfer `id`, with its funding plan when `plan`.
-async fn read(session: &Session, id: TransferId, plan: bool) -> Result<TransferIntent> {
+pub(super) async fn read(session: &Session, id: TransferId, plan: bool) -> Result<TransferIntent> {
     let transfers = session.transfers();
     let intent =
         if plan { transfers.get_with_funding_plan(id).await? } else { transfers.get(id).await? };
     if intent.id == id { Ok(intent) } else { Err(differs(details::CLIENT_REQUEST_ID).into()) }
 }
 
-/// Refuses, before any request, what this release or the API does not do.
 fn validate(request: &TransferRequest) -> Result<()> {
     take::validate(&request.terms)?;
     let terms = &request.terms;
@@ -632,8 +588,7 @@ impl Run<'_> {
         self.session.record_key(record)
     }
 
-    /// Resumes durable operations before new funding or payment; a short balance never repeats
-    /// a withdrawal.
+    /// Resumes durable operations before new funding or payment.
     async fn start(&mut self) -> Step<Vec<Fill>> {
         // A replacement decided before a lost cancellation answer is completed, never decided
         // again.
@@ -660,7 +615,6 @@ impl Run<'_> {
         if funded {
             return self.repriced(None).await;
         }
-        // A replacement recovered above can hold a preparation as stale as the one it replaced.
         if let Some(id) = self.renew_stale().await? {
             self.renewed(Some(id)).await?;
         }
@@ -671,8 +625,6 @@ impl Run<'_> {
         self.fund_and_take().await
     }
 
-    /// Converts the wallet's native USDC into the transfer's pUSD, waiting for it within the
-    /// arrival timeout.
     async fn convert(&mut self) -> Step<()> {
         let (Some(sender), Some(terms)) = (self.sender, self.request.conversion.as_ref()) else {
             return Err(Error::TransactionSenderRequired.into());
@@ -695,23 +647,19 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Funds the take from the venue (a withdrawal) or checks the wallet's funds, waits for
-    /// them and for the permit, then takes.
     async fn fund_and_take(&mut self) -> Step<Vec<Fill>> {
         self.check_withdrawal_state()?;
         let mut funds = self.read_funds().await?;
-        // Wallet funds are read before the permit too: a transfer they cannot pay signs nothing.
+        // A transfer the wallet cannot pay signs nothing, not even the permit.
         if self.wallet_funding() && self.intent.withdrawal.is_none() {
             covers(funds.as_ref(), self.intent.amount_in)?;
         }
-        // A `transferOut` an earlier run sent is recorded before the plan is read: once mined,
-        // the GMX Account no longer holds what the whole plan asks.
+        // Recorded before the plan is read: once mined, the GMX Account no longer holds the amount.
         if self.record_out().await? {
             self.moved_out = true;
             self.read_intent(true).await?;
         }
-        // The plan reads the escrow chain when answered; a balances read may predate a payment
-        // that spent it.
+        // A balances read may predate a payment that spent it.
         let plan = if self.intent.withdrawal.is_none() && !self.moved_out {
             self.fund().await?
         } else {
@@ -729,8 +677,6 @@ impl Run<'_> {
             match self.withdraw(withdrawal, at_once, funds.as_ref()).await {
                 Ok(Some(fills)) => return Ok(fills),
                 Ok(None) => {}
-                // An earlier withdrawal of the route is still arriving: nothing is withdrawn
-                // again.
                 Err(Halt::Failed(error))
                     if error.api().and_then(ApiError::reason) == Some(&Reason::FundsArriving) =>
                 {
@@ -739,7 +685,6 @@ impl Run<'_> {
                 Err(halt) => return Err(halt),
             }
             self.check_withdrawal_state()?;
-            // The plan read before is no sign of arrival: read again, with the plan once relayed.
             let relayed = self
                 .intent
                 .withdrawal
@@ -784,7 +729,6 @@ impl Run<'_> {
         if plan.is_none() && self.intent.funding_plan.is_some() {
             self.fund().await?;
         }
-        // The permit gets its own wait, however long the funds took.
         if self.authorizing {
             let confirm_by = Instant::now() + self.request.arrival_timeout;
             let done = || async { Ok(self.permission_done().await?.then_some(())) };
@@ -797,9 +741,8 @@ impl Run<'_> {
         self.repriced(Some(funds.balances)).await
     }
 
-    /// The withdrawal of `amount`: signed at once with the take when the plan says so (the
-    /// take's fills, or `None` when another run submitted the withdrawal meanwhile), else
-    /// submitted alone and recorded on the intent.
+    /// Signed at once with the take when the plan says so (`None` when another run submitted it),
+    /// else submitted alone.
     async fn withdraw(
         &mut self,
         amount: Amount,
@@ -821,8 +764,6 @@ impl Run<'_> {
             return self.take_at_once(amount, &typed_data, balances).await;
         }
         if self.intent.from == VenueId::Gmx {
-            // Its funds leave GMX by the payer's own transaction, whose arrival only a fresh
-            // read shows.
             if funds.is_none() {
                 return Err(stale(details::WALLET_FUNDS_OBSERVED_AT).into());
             }
@@ -836,10 +777,9 @@ impl Run<'_> {
         Ok(None)
     }
 
-    /// From GMX, `amount` of the payer's GMX Account to its own address by its own transaction;
-    /// then the plan finds it in the wallet. One sent for this transfer is never asked again, nor
-    /// one asked within ten minutes whose outcome the sender cannot tell; after that, one whose
-    /// funds never arrived may be asked again: a second only moves the payer's funds to itself.
+    /// From GMX, the payer's own `transferOut` of `amount` to itself. Never asked again once sent,
+    /// nor within ten minutes when its outcome is unknown; after that, a second only moves the
+    /// payer's funds to itself.
     async fn transfer_out(&self, amount: Amount) -> Step<()> {
         let sender = self.sender.ok_or(Error::TransactionSenderRequired)?;
         let journal = self.session.journal();
@@ -850,9 +790,8 @@ impl Run<'_> {
             if known.hash.is_some() {
                 return Ok(());
             }
-            // Asked with no answer recorded: only the sender knows whether it went, and one of
-            // unknown outcome is never asked again.
-            match sender.status(&known.id).await.unwrap_or(SendStatus::Unknown) {
+            // Asked with no answer recorded: one of unknown outcome is never asked again.
+            match super::status(Some(sender), &known.id).await {
                 SendStatus::Sent(hash) => {
                     known.hash = Some(hash);
                     records::save(journal, &key, &known, true).await?;
@@ -892,11 +831,8 @@ impl Run<'_> {
         }
     }
 
-    /// Paid whole from a GMX stopover, its journalled `transferOut` is recorded: the plan then
-    /// withdraws nothing more. Whether one is journalled: not final yet, it is reported again
-    /// while waiting, and never sent again; reverted, it moved nothing and is forgotten.
-    /// Dropped or replaced (`unknown_transaction`), it waits for the sender's decision, shown on
-    /// the transfer, and is never sent again by itself.
+    /// Records a GMX stopover's journalled `transferOut`; whether one is journalled. Pending:
+    /// reported again; reverted: forgotten; unknown: waits for the sender.
     async fn record_out(&mut self) -> Step<bool> {
         if self.intent.withdraw != Some(Withdraw::Whole) || self.intent.transfer_out_hash.is_some()
         {
@@ -915,8 +851,7 @@ impl Run<'_> {
         match error.api().and_then(ApiError::reason) {
             Some(Reason::FundsArriving) => Ok(true),
             Some(Reason::Reverted) => {
-                // Forgotten only while the journal still holds the hash reported, never one
-                // another run sent meanwhile.
+                // Forgotten only while the journal still holds the hash reported.
                 let _turn = journal.lock(&key).await;
                 let held = records::load::<TransferOut>(journal, &key).await?;
                 if held.is_some_and(|held| held.hash == Some(hash)) {
@@ -932,8 +867,8 @@ impl Run<'_> {
         }
     }
 
-    /// A stopover's replacement or successor (`retry:<id>`, `renew:<id>`) pays from what an
-    /// earlier one's recorded `transferOut` brought, its marker lost or not.
+    /// Whether a stopover's replacement (`retry:<id>`, `renew:<id>`) pays from what an earlier
+    /// one's recorded `transferOut` brought.
     async fn funded_before(&self) -> Result<bool> {
         if self.intent.withdraw != Some(Withdraw::Whole) || self.intent.transfer_out_hash.is_some()
         {
@@ -942,7 +877,7 @@ impl Run<'_> {
         Ok(funding_source(self.session, &self.intent).await?.is_some())
     }
 
-    /// The transfer's funds are there: its `transferOut`, sent, counts as moved from now on.
+    /// Its `transferOut` counts as moved from now on.
     async fn transfer_out_arrived(&self) -> Result<()> {
         let journal = self.session.journal();
         let key = self.key(&transfer_out_key(self.intent.id));
@@ -955,8 +890,7 @@ impl Run<'_> {
         }
     }
 
-    /// The take prepared against the withdrawal prepared for it, then signed and submitted with
-    /// it: the server sends the withdrawal, then the payment once its funds reach the wallet.
+    /// The take prepared against its withdrawal, signed and submitted with it.
     async fn take_at_once(
         &mut self,
         amount: Amount,
@@ -979,8 +913,7 @@ impl Run<'_> {
             Err(error)
                 if error.api().and_then(ApiError::reason) == Some(&Reason::WithdrawalSubmitted) =>
             {
-                // Submitted meanwhile by another run: followed as any other withdrawal, never
-                // sent again.
+                // Submitted meanwhile by another run: followed, never sent again.
                 if self.read_intent(false).await.is_ok() && self.intent.withdrawal.is_some() {
                     return Ok(None);
                 }
@@ -992,8 +925,7 @@ impl Run<'_> {
         self.sign_at_once(prepared, amount, typed_data, balances).await.map(Some)
     }
 
-    /// Signs a take prepared against a withdrawal and submits both: a withdrawal refused, or of
-    /// unknown outcome, never pays it.
+    /// A withdrawal refused or of unknown outcome never pays the take.
     async fn sign_at_once(
         &mut self,
         prepared: TakePreparation,
@@ -1010,14 +942,12 @@ impl Run<'_> {
         Ok(fills)
     }
 
-    /// The transfer's withdrawal alone, to the session address, for exactly `amount`; the saved
-    /// signature goes once the outcome is known.
+    /// The withdrawal alone, to the session address, for exactly `amount`.
     async fn withdraw_alone(&self, amount: Amount, key: &str) -> Result<Withdrawal> {
         let journal = self.session.journal();
         let (from, payer, id) = (&self.intent.from, self.payer(), self.intent.id);
         let record = if let Some(saved) = records::load::<WithdrawalRecord>(journal, key).await? {
-            // Checked again at its own signing time, for its own amount: the shortfall may have
-            // moved since, never above what the transfer pays.
+            // Checked again at its own signing time, never above what the transfer pays.
             if saved.amount > self.intent.amount_in {
                 return Err(differs(details::AMOUNT).into());
             }
@@ -1066,8 +996,7 @@ impl Run<'_> {
         Ok(prepared.typed_data)
     }
 
-    /// The take already reserved, signed or paid, settled first; one that expired unsigned is
-    /// replaced (`retry:{id}`), priced and taken again. `None` when there is no take.
+    /// Settles the reserved take; one expired unsigned is replaced (`retry:{id}`) and taken again.
     async fn recover_take(&mut self) -> Step<Option<Vec<Fill>>> {
         let mut renewed = false;
         while let Some(take_id) = self.intent.take_id {
@@ -1084,9 +1013,8 @@ impl Run<'_> {
             };
             let fills = &take.prepared.take.fills;
             if take.unsigned && fills.iter().any(|fill| take::reserved(&fill.state)) {
-                // Past what it can still be signed by, a withdrawal to send with it included,
-                // it is replaced. Cancellation serializes with acceptance: a late or uncertain
-                // signature is never replaced.
+                // Cancellation serializes with acceptance: a late or uncertain signature is never
+                // replaced.
                 let late = signable_until(&take.prepared)? <= self.now().timestamp()
                     || match &preparation {
                         Some((amount, typed_data)) => {
@@ -1104,7 +1032,6 @@ impl Run<'_> {
                 if take.prepared.to_sign.is_empty()
                     || !fills.iter().all(|fill| take::reserved(&fill.state))
                 {
-                    // Signed with its withdrawal: one refused or of unknown outcome never pays.
                     self.check_withdrawal_state()?;
                     return Ok(Some(take.prepared.take.fills));
                 }
@@ -1115,17 +1042,16 @@ impl Run<'_> {
                     None => self.pay(Some(take.prepared), None).await.map(Some),
                 };
             }
-            // A deterministic replacement survives a lost answer or a restart, with the same
-            // terms. One whose withdrawal was never sent is funded again.
+            // Deterministic: survives a lost answer or a restart. One whose withdrawal was never
+            // sent is funded again.
             renewed = preparation.is_none();
             self.replace(&format!("retry:{}", self.intent.id), renewed).await?;
         }
-        // The original take was funded already: repricing never triggers another withdrawal.
+        // Already funded: repricing never withdraws again.
         if renewed { self.repriced(None).await.map(Some) } else { Ok(None) }
     }
 
-    /// Whether a take prepared against a withdrawal can still be submitted with it: in time for
-    /// the server to send the withdrawal, and signed already or still signable in time.
+    /// Whether a take prepared against a withdrawal can still be submitted with it in time.
     async fn sendable(
         &self,
         amount: Amount,
@@ -1187,8 +1113,7 @@ impl Run<'_> {
         })
     }
 
-    /// A take prepared again is priced first: a book that no longer pays its minimum takes
-    /// nothing.
+    /// Priced first: a book that no longer pays the minimum takes nothing.
     async fn repriced(&self, balances: Option<Vec<Balance>>) -> Step<Vec<Fill>> {
         let balances = if let Some(balances) = balances {
             self.review_quote().await?;
@@ -1200,8 +1125,8 @@ impl Run<'_> {
         self.pay(None, Some(&balances)).await
     }
 
-    /// The book pays the whole amount for at least `min_out`, above the delivery floor, within
-    /// the accepted fee, without the session's own orders.
+    /// The book pays the whole amount for at least `min_out`, above the delivery floor, within the
+    /// fee, without the session's own orders.
     async fn review_quote(&self) -> Result<()> {
         let terms = self.terms();
         let market = self.session.client().market();
@@ -1219,8 +1144,7 @@ impl Run<'_> {
             .map_err(|error: BookError| error.into())
     }
 
-    /// The paying address's funds, with the balances; `None` for venue funding without a
-    /// recent, successful chain read. The linked accounts must be the request's.
+    /// `None` for venue funding without a recent, successful chain read.
     async fn read_funds(&self) -> Result<Option<Funds>> {
         let balances = self.session.account().balances().await?;
         let terms = self.terms();
@@ -1239,12 +1163,13 @@ impl Run<'_> {
         }
         let from = linked(&balances, &terms.from, payer)?;
         let Some(ready) = prefunded(from, self.now()) else { return Ok(None) };
-        let supplied = ready.checked_add(sweepable(from)).ok_or(differs(details::WALLET_FUNDS))?;
+        let supplied = ready
+            .checked_add(crate::funds::sweepable(from).get())
+            .ok_or(differs(details::WALLET_FUNDS))?;
         Ok(Some(Funds { ready, supplied, balances }))
     }
 
-    /// Whether the take still waits for funds: a withdrawal not relayed or not yet seen by the
-    /// plan, or a balance short of the amount. A plan asking for a withdrawal now is a change.
+    /// Whether the take still waits for funds. A plan asking for a withdrawal now is a change.
     fn waiting(&self, funds: Option<&Funds>) -> Result<bool> {
         let intent = &self.intent;
         if let Some(withdrawal) = &intent.withdrawal {
@@ -1252,7 +1177,6 @@ impl Run<'_> {
                 || withdrawal.state != WithdrawalState::Relayed
                 || intent.funding_plan.is_none());
         }
-        // The plan reads the chain itself: it needs no withdrawal once the `transferOut` arrived.
         if self.moved_out
             && intent
                 .funding_plan
@@ -1269,8 +1193,8 @@ impl Run<'_> {
         Ok(funds.is_none_or(|funds| funds.ready < intent.amount_in.get()))
     }
 
-    /// Checks the plan, signs its permit when it asks for one, and reads the plan again before
-    /// it decides a withdrawal. `None` once a withdrawal is recorded.
+    /// Checks the plan, signs its permit if asked, and reads it again before deciding a withdrawal.
+    /// `None` once a withdrawal is recorded.
     async fn fund(&mut self) -> Result<Option<FundingPlan>> {
         let plan = self.check_plan()?;
         if !plan.requests.iter().any(|request| request.kind == FundingRequestKind::Permit) {
@@ -1287,13 +1211,12 @@ impl Run<'_> {
                 return Err(Error::SetupIncomplete { venue: venue.clone(), step });
             }
         }
-        // The permit waited for its signer: another run may have withdrawn meanwhile.
+        // Another run may have withdrawn while the permit waited.
         self.read_intent(true).await?;
         if self.intent.withdrawal.is_some() { Ok(None) } else { self.check_plan().map(Some) }
     }
 
-    /// The intent's funding plan, checked; a plan the server could not compute fails as its
-    /// refusal would.
+    /// A plan the server could not compute fails as its refusal would.
     fn check_plan(&mut self) -> Result<FundingPlan> {
         let intent = &self.intent;
         if intent.funding_plan.is_none()
@@ -1318,8 +1241,7 @@ impl Run<'_> {
         Ok(plan)
     }
 
-    /// Whether the escrow's permission is final: the wallet's authorization, or the account's
-    /// permit step (one required again failed).
+    /// The wallet's authorization, or the account's permit step (failed if required again).
     async fn permission_done(&self) -> Result<bool> {
         let (venue, payer) = (&self.terms().from, self.payer());
         let account = self.session.account();
@@ -1352,7 +1274,6 @@ impl Run<'_> {
         }
     }
 
-    /// A withdrawal refused or of unknown outcome stops the transfer, pending.
     fn check_withdrawal_state(&self) -> Step<()> {
         match self.intent.withdrawal.as_ref().map(|withdrawal| &withdrawal.state) {
             Some(WithdrawalState::Refused) => Err(Halt::Pending(PendingReason::WithdrawalRefused)),
@@ -1363,8 +1284,8 @@ impl Run<'_> {
         }
     }
 
-    /// A transfer whose withdrawal preparation went unsigned over 45 seconds is cancelled and
-    /// replaced (`renew:{id}`); the id it replaced, if it did.
+    /// Cancels and replaces (`renew:{id}`) a transfer whose withdrawal preparation went unsigned
+    /// over 45 s.
     async fn renew_stale(&mut self) -> Result<Option<TransferId>> {
         let intent = &self.intent;
         let stale = intent.withdrawal.is_none()
@@ -1381,8 +1302,8 @@ impl Run<'_> {
         let marker = self.key(&renewal(id));
         records::save(self.session.journal(), &marker, &Marker {}, false).await?;
         if let Err(error) = self.session.transfers().cancel(id).await {
-            // LaMarge's refusal (a 4xx other than 429) cancelled nothing: no replacement is
-            // owed. Any other failure may hide a cancellation, so the marker stays.
+            // A 4xx other than 429 cancelled nothing; any other failure may hide a cancellation, so
+            // the marker stays.
             if error.status().is_some_and(|status| (400..500).contains(&status) && status != 429) {
                 records::delete(self.session.journal(), &marker, false).await?;
             }
@@ -1392,7 +1313,6 @@ impl Run<'_> {
         Ok(Some(id))
     }
 
-    /// The replacement is recorded: the renewal marker of the transfer it replaced goes.
     async fn renewed(&self, from: Option<TransferId>) -> Result<()> {
         match from {
             Some(id) => {
@@ -1407,11 +1327,10 @@ impl Run<'_> {
         Ok(records::load::<Marker>(self.session.journal(), &key).await?.is_some())
     }
 
-    /// A replacement repeats nothing: the same terms under a client id derived from the
-    /// transfer it replaces; `funded` when the funding it replaces was already sent.
+    /// Same terms under a client id derived from the replaced transfer; `funded` when its funding
+    /// was already sent.
     async fn replace(&mut self, client_id: &str, funded: bool) -> Result<()> {
-        let client_id =
-            ClientId::new(client_id).map_err(|_| differs(details::CLIENT_REQUEST_ID))?;
+        let client_id = super::client_id(client_id)?;
         let conversion = self.intent.conversion.as_ref().and_then(|conversion| conversion.id);
         let intent =
             post(self.session, self.request, &self.pointer, &client_id, funded, conversion).await?;
@@ -1426,8 +1345,7 @@ impl Run<'_> {
         self.check_intent()
     }
 
-    /// The transfer must be the request's, not cancelled: each term the request states, and
-    /// none it does not (a route, trade.xyz); its conversion the request's, the same one.
+    /// The transfer is the request's and not cancelled: every term it states, none it does not.
     fn check_intent(&self) -> Result<()> {
         let (intent, terms) = (&self.intent, self.terms());
         let chain = |venue| deployments::chain(venue).map(|chain| chain.id);
@@ -1485,16 +1403,9 @@ fn covers(funds: Option<&Funds>, amount: Amount) -> Result<()> {
     }
 }
 
-/// What a take pays without moving margin, from a recent, successful escrow-chain read: the
-/// linked address's balance and its escrow available balance. `None` when unknown.
+/// What a take pays without moving margin, from a recent, successful escrow-chain read.
 pub(super) fn prefunded(row: &Balance, now: DateTime<Utc>) -> Option<U256> {
     crate::funds::prefunded(row, now).map(Amount::get)
-}
-
-/// What the deposit address holds that the relayer sweeps without a withdrawal: at least one
-/// whole unit of the venue's token, dust otherwise.
-fn sweepable(row: &Balance) -> U256 {
-    crate::funds::sweepable(row).get()
 }
 
 /// The refusal a funding plan error stands for, as the API would have answered it.
@@ -1520,16 +1431,14 @@ fn withdrawal_key(id: TransferId) -> String {
     format!("transfer-withdrawal:{id}")
 }
 
-/// Where a GMX transfer records its `transferOut`, from just before it is asked: its funds may
-/// have left GMX.
+/// Written just before the `transferOut` is asked: its funds may have left GMX.
 pub(super) fn transfer_out_key(id: TransferId) -> String {
     format!("transfer_out:{id}")
 }
 
-/// A transfer's `transferOut` (`{ns}transfer_out:{transfer}`): asked at `at` (Unix ms) under the
-/// sender's `id`, with its hash once broadcast, `arrived` once the transfer's funds were seen
-/// after it: only then does it count as moved, the sender returning no receipt.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A `transferOut` asked at `at` (Unix ms) under the sender's `id`. It counts as moved only once
+/// `arrived`: the sender returns no receipt.
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct TransferOut {
     pub(crate) amount: Amount,
     at: i64,

@@ -16,8 +16,6 @@ fn requests(kinds: &[&str]) -> Value {
     kinds.iter().map(|kind| json!({"kind": kind, "signer": OWNER, "chain_id": 999})).collect()
 }
 
-/// `consents.test.ts` "a funding plan lists the permit first, only when a wallet deposit needs
-/// it, then the withdrawal and the payment".
 #[test]
 fn a_funding_plan_lists_the_permit_first_then_the_withdrawal_and_the_payment() {
     let terms = fixtures::plan_terms();
@@ -75,8 +73,6 @@ fn a_funding_plan_lists_the_permit_first_then_the_withdrawal_and_the_payment() {
     assert!(plan_check(&gmx, &PlanTerms { from: VenueId::Gmx, ..terms }).is_ok());
 }
 
-/// `gmx.test.ts` "paid from the GMX Account alone, a plan withdraws all of it until its
-/// transferOut is recorded, then nothing".
 #[test]
 fn a_plan_paid_from_the_gmx_account_alone_withdraws_all_of_it_once() {
     let whole = PlanTerms { from: VenueId::Gmx, whole: true, ..fixtures::plan_terms() };
@@ -191,7 +187,6 @@ fn funds_check(funds: &Value, now: i64) -> Result<U256, VerificationError> {
     )
 }
 
-/// `wallet.test.ts` "wallet reads bind the payer, token, deployment and fresh observation".
 #[test]
 fn wallet_reads_bind_the_payer_token_deployment_and_fresh_observation() {
     assert_eq!(funds_check(&fixtures::wallet_funds(), 0).unwrap(), U256::from(5_000_000u64));
@@ -226,8 +221,6 @@ fn wallet_reads_bind_the_payer_token_deployment_and_fresh_observation() {
     assert_eq!(funds_check(&huge, 0).unwrap_err().detail, details::WALLET_FUNDS);
 }
 
-/// `wallet.test.ts` "new wallet funding fails closed when the server does not advertise
-/// support".
 #[test]
 fn wallet_funding_fails_closed_without_the_pinned_capability() {
     let venues = fixtures::venues();

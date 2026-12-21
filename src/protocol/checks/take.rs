@@ -87,8 +87,7 @@ pub struct TakeIntent {
     pub route: bool,
 }
 
-/// What the flow read for the check: Lighter's owners of the accounts [`lighter_accounts`]
-/// names, and for a take from wallet funds, a fresh read of them (excluding this take).
+/// What the flow read for [`check_take`].
 #[derive(Debug, Clone, Copy)]
 pub struct TakeReads<'a> {
     /// Lighter's owners of the accounts [`lighter_accounts`] names.
@@ -98,8 +97,7 @@ pub struct TakeReads<'a> {
 }
 
 /// Checks a prepared take (`POST /v1/takes`) against `intent` at `now` and returns its one
-/// payment to sign: a `PayTake` from an escrow venue, the Lighter owner message of a take paid
-/// from Lighter, or the Aster transfer request of a take paid from Aster.
+/// payment to sign.
 pub fn check_take(
     prepared: &TakePreparation,
     intent: &TakeIntent,
@@ -158,15 +156,13 @@ pub fn lighter_accounts(prepared: &TakePreparation, intent: &TakeIntent) -> BTre
     indexes
 }
 
-/// The nonce, in microseconds, of a take's Aster transfer request, as it must be named to have
-/// LaMarge issue the request again.
+/// A take's Aster transfer nonce (microseconds), as named to have LaMarge reissue the request.
 pub(crate) fn aster_nonce(item: &AsterTransferItem) -> Result<u64, VerificationError> {
     Ok(aster_transfer(&item.typed_data)?.1.nonce)
 }
 
-/// Until when, in Unix seconds, a reserved take can still be signed: its earliest `pay_by`,
-/// sooner for an Aster transfer whose nonce must stay ahead, unless LaMarge issues that request
-/// again right before it is signed (`aster_reissue`).
+/// Until when (Unix seconds) a reserved take can be signed: its earliest `pay_by`, sooner for an
+/// Aster transfer whose nonce must stay ahead unless reissued (`aster_reissue`).
 pub fn signable_until(prepared: &TakePreparation) -> Result<i64, VerificationError> {
     let mut until = prepared.take.fills.iter().map(|fill| fill.pay_by.timestamp()).min();
     if !prepared.aster_reissue {
@@ -180,14 +176,12 @@ pub fn signable_until(prepared: &TakePreparation) -> Result<i64, VerificationErr
     until.ok_or(differs(details::FILLS))
 }
 
-/// The server's submission cutoff, in Unix seconds, for a take signed at once with its
-/// withdrawal.
+/// The submission cutoff (Unix seconds) of a take signed at once with its withdrawal.
 pub(crate) fn at_once_cutoff(prepared: &TakePreparation) -> Result<i64, VerificationError> {
     Ok(signable_until(prepared)? - signed(deployments::AT_ONCE_SEND_MARGIN_SECONDS))
 }
 
-/// The last second a take may be signed: before its [`signable_until`], or signed at once, while
-/// the at-once cutoff leaves its signing seconds.
+/// The last second a take may be signed.
 fn signing_bound(
     prepared: &TakePreparation,
     intent: &TakeIntent,
@@ -226,8 +220,8 @@ fn account_index(text: &str) -> Option<u64> {
     }
 }
 
-/// A wallet take's `minimum_received` is the least its recipient gets of the wallet token for
-/// all it delivers, as the escrow bounds it; a venue take's is none.
+/// A wallet take's `minimum_received` is the escrow's bound over all it delivers; a venue take has
+/// none.
 pub fn check_minimum_received(take: &Take, intent: &TakeIntent) -> Result<(), VerificationError> {
     let error = differs(details::MINIMUM_RECEIVED);
     let expected = if intent.delivery.wallet() {
@@ -241,8 +235,7 @@ pub fn check_minimum_received(take: &Take, intent: &TakeIntent) -> Result<(), Ve
     if served == expected { Ok(()) } else { Err(error) }
 }
 
-/// Every fill delivering into Lighter names one account index, and Lighter says its owner is the
-/// recipient.
+/// Every fill into Lighter names one account index, which Lighter says the recipient owns.
 fn check_lighter_destination(
     fills: &[Fill],
     recipient: Address,
@@ -261,8 +254,6 @@ fn check_lighter_destination(
     }
 }
 
-/// What every fill of a take must say: the taker's, on the asked venues, paid by the payer,
-/// delivered to the recipient as asked, under a swap id of that kind, for a positive amount.
 fn check_fill(fill: &Fill, intent: &TakeIntent) -> Result<(), VerificationError> {
     let wallet = intent.delivery.wallet();
     let destination = if wallet { Destination::Wallet } else { Destination::Venue };
@@ -278,8 +269,7 @@ fn check_fill(fill: &Fill, intent: &TakeIntent) -> Result<(), VerificationError>
     ])
 }
 
-/// Delivered inside a venue, a fill goes to the taker's own account there: its Aster address,
-/// or a Lighter index (whose owner only Lighter confirms); through an escrow, to none.
+/// Inside a venue a fill goes to the taker's own account; through an escrow, to none.
 fn check_delivery(fill: &Fill, recipient: Address) -> Result<(), VerificationError> {
     let to = fill.delivery_to.as_deref();
     let ok = match fill.to_venue {
@@ -302,8 +292,8 @@ fn check_windows(fill: &Fill, now: i64, pay_window: i64) -> Result<(), Verificat
     Ok(())
 }
 
-/// A take paid from an escrow venue: one `PayTake` in `environment`'s escrow on `from`, paying
-/// every fill exactly, all within the caller's amounts, parts, fee, recipient and windows.
+/// A take paid from an escrow venue: one `PayTake` in `environment`'s escrow paying every fill
+/// exactly.
 fn check_escrow_take(
     prepared: &TakePreparation,
     intent: &TakeIntent,
@@ -361,8 +351,7 @@ fn check_escrow_take(
     Verified::typed(eip712::typed(pay, domain), parsed.digest, intent.payer, Some(not_after))
 }
 
-/// Where a payment's delivery must be received: the receiving chain, its token (the wallet token
-/// for a wallet delivery) and escrow.
+/// Where a payment's delivery must be received: chain, token and escrow.
 struct Receive {
     chain_id: U256,
     token: Address,
@@ -385,7 +374,6 @@ impl Receive {
     }
 }
 
-/// One fill of an escrow take and its one payment in `pay`.
 fn check_paid_fill(
     fill: &Fill,
     pay: &PayTake,
@@ -448,8 +436,8 @@ fn check_paid_fill(
     ])
 }
 
-/// A take paid inside its venue: exactly one fill, paid by one request of the payer, within the
-/// caller's amounts and fee (taken on delivery), delivered as asked, in the pay window.
+/// A take paid inside its venue: exactly one fill, paid by one request of the payer; the fee is
+/// taken on delivery.
 fn check_venue_fill<'a>(
     prepared: &'a TakePreparation,
     intent: &TakeIntent,
@@ -486,10 +474,8 @@ fn check_venue_fill<'a>(
     Ok(fill)
 }
 
-/// A take paid from Lighter: the owner message of one internal transfer of exactly the fill's
-/// amount from the payer's linked account (Lighter says the payer owns it) to the maker's (Lighter
-/// says the maker's recipient owns it), named by the fill's memo, by `environment`'s LaMarge key,
-/// with Lighter's fee at most 1 USDC.
+/// A take paid from Lighter: the owner message of one transfer of exactly the fill's amount,
+/// between accounts Lighter confirms, named by the fill's memo, sent by `environment`'s key.
 fn check_lighter_take(
     prepared: &TakePreparation,
     intent: &TakeIntent,
@@ -547,10 +533,8 @@ fn check_lighter_take(
     Ok(Verified::text(message, intent.payer, Some(not_after)))
 }
 
-/// A take paid from Aster: the payer's transfer request (`Message` at chain 1666) of the fill's
-/// amount, as Aster carries it in six decimals rounded up, to the maker's recipient under the
-/// fill's id, its nonce far enough ahead for LaMarge to relay it and within Aster's window when
-/// relayed by `pay_by`, signable only while that nonce stays ahead.
+/// A take paid from Aster: the payer's transfer of the fill under its id, signable only while
+/// its nonce stays within Aster's window at `pay_by`.
 fn check_aster_take(
     prepared: &TakePreparation,
     intent: &TakeIntent,
@@ -574,8 +558,7 @@ fn check_aster_take(
     if !window.contains(&i128::from(transfer.nonce)) {
         return Err(stale(details::ASTER_NONCE));
     }
-    // Whether or not LaMarge may issue the request again, this one is signed only while its
-    // nonce stays ahead.
+    // Signed only while its nonce stays ahead, reissuable or not.
     let ahead = nonce_seconds(transfer.nonce) - aster::NONCE_AHEAD_SECONDS;
     let not_after = signing_bound(prepared, intent)?.min(ahead - 1);
     let domain = aster::domain(aster::TRANSFER_CHAIN_ID);
@@ -583,8 +566,7 @@ fn check_aster_take(
     Verified::typed(eip712::typed(&message, domain), digest, intent.payer, Some(not_after))
 }
 
-/// An Aster transfer request between accounts (`Message` at chain 1666): its `msg`, the transfer
-/// it reads as, and its digest.
+/// An Aster transfer request between accounts: its `msg`, the transfer and its digest.
 pub(crate) fn aster_transfer(
     raw: &Value,
 ) -> Result<(String, aster::Transfer, B256), VerificationError> {

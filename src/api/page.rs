@@ -15,22 +15,12 @@ use crate::{
 
 /// The `after` and `limit` query of a page.
 pub(super) fn page_query<'a>(call: Call<'a>, page: &PageRequest) -> Call<'a> {
-    let call = match page.cursor() {
-        Some(cursor) => call.query("after", cursor),
-        None => call,
-    };
-    match page.limit() {
-        Some(limit) => call.query("limit", limit),
-        None => call,
-    }
+    call.query_opt("after", page.after.as_ref()).query_opt("limit", page.limit)
 }
 
 /// The `limit` query of a list, clamped to `1..=500`.
 pub(super) fn limit_query(call: Call<'_>, limit: Option<u16>) -> Call<'_> {
-    match limit {
-        Some(limit) => call.query("limit", limit.clamp(1, PAGE_LIMIT_MAX)),
-        None => call,
-    }
+    call.query_opt("limit", limit.map(|limit| limit.clamp(1, PAGE_LIMIT_MAX)))
 }
 
 /// One page of `op`.
@@ -43,9 +33,8 @@ pub(super) async fn history<T: DeserializeOwned>(
     inner.send(page_query(Call::new(op), page), auth).await
 }
 
-/// Every item from `first` on, one page read at a time as items are consumed; ends after the
-/// page without a next cursor or with the first error. `base` builds each page's call before
-/// its cursor and limit are added. The stream owns the client state and the credential.
+/// Every item from `first` on, a page at a time as consumed; ends after the last page or the first
+/// error.
 pub(super) fn every<T>(
     inner: &Arc<Inner>,
     auth: Auth<'_>,

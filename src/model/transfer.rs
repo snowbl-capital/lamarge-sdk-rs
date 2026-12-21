@@ -55,8 +55,8 @@ pub struct RouteLeg {
     pub amount_out: Amount,
     /// The price levels it goes through.
     pub parts: u8,
-    /// Its fee, included in its amounts: in `from` base units, or in `to` base units when
-    /// paying from Lighter or Aster.
+    /// Its fee, included in its amounts: `from` base units, or `to` base units paying from Lighter
+    /// or Aster.
     pub taker_fee: Amount,
     /// The pair's fee now.
     pub taker_fee_bps: Bps,
@@ -102,9 +102,8 @@ open_enum! {
     /// What a transfer from venue margin withdraws, when not only what the wallet and available
     /// balance lack.
     pub enum Withdraw {
-        /// A route's continuation from GMX margin: all of the amount leaves the GMX Account
-        /// the first take delivered into, by the payer's own `transferOut`, whatever the wallet
-        /// (the account's free margin) holds.
+        /// A continuation from GMX margin: the whole amount leaves the GMX Account by the payer's
+        /// `transferOut`.
         Whole = "whole",
     }
 }
@@ -186,8 +185,7 @@ pub struct TransferIntent {
     /// Why it was dismissed, when not by its owner's plain dismissal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_reason: Option<CancelReason>,
-    /// Once it, whose `transferOut` is recorded, and those paying from it ended without a take
-    /// paying all of it: what stays in the payer's Arbitrum wallet, as GMX margin.
+    /// What its recorded `transferOut` left in the payer's Arbitrum wallet, unpaid by any take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_in_wallet: Option<Amount>,
     /// The linked account on `from`, or with wallet funding the paying wallet.
@@ -240,9 +238,7 @@ open_enum! {
     pub enum TransferOutState {
         /// Its receipt is not final yet, or the node has not known it for ten minutes yet.
         Unconfirmed = "unconfirmed",
-        /// Unknown to the node ten minutes after it was first reported, and no replacement was
-        /// found: dropped or replaced. Report the replacement, or send another if nothing was
-        /// sent.
+        /// Unknown to the node ten minutes after its report: report a replacement, or send another.
         Unseen = "unknown",
         /// Its replacement, `replaced_by`, is recorded in its place.
         Replaced = "replaced",
@@ -270,8 +266,8 @@ pub struct TransferOutReport {
 open_enum! {
     /// Why a transfer was dismissed, when not by its owner's plain dismissal.
     pub enum CancelReason {
-        /// Its reported GMX `transferOut` was never found, nor a replacement, for a day: if it
-        /// never mined, its funds are in the GMX Account.
+        /// Its GMX `transferOut` was not found for a day; if never mined, its funds are in the GMX
+        /// Account.
         TransferOutUnknown = "transfer_out_unknown",
     }
 }

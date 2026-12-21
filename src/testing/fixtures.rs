@@ -1,6 +1,5 @@
-//! Valid server answers and caller terms for the check tests, at [`NOW`]: each check accepts its
-//! fixture unchanged, so a test changes one term and expects that term's refusal. Typed data
-//! starts from the server builders' own output (`tests/vectors/server-typed-data.json`).
+//! Valid server answers and caller terms at [`NOW`]: each check accepts its fixture unchanged, so a
+//! test changes one term. Typed data starts from `tests/vectors/server-typed-data.json`.
 #![expect(clippy::needless_pass_by_value, reason = "test helpers take owned JSON")]
 
 use std::{

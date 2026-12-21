@@ -1,7 +1,6 @@
-//! Routes: a move through a venue between in two transfers, ported from the TypeScript SDK's
-//! `route()`. The first names the route's end (`then`); the second pays what LaMarge leaves to
-//! continue with on `via`. Where LaMarge can (the first take paying inside Lighter or Aster into
-//! an escrow venue), and when asked, both takes are signed at once and committed together.
+//! Routes: a move through a venue between in two transfers. The first names the route's end
+//! (`then`); the second pays what LaMarge leaves on `via`. When asked and groupable, both takes are
+//! signed at once and committed together.
 
 use std::time::Duration;
 
@@ -14,10 +13,10 @@ use tracing::Instrument as _;
 use super::{
     Recipient, Signatures, SignedItem, TradeTerms,
     conversion::ConversionTerms,
-    records,
+    poll_until, records,
     take::{self, TakeInput},
     transfer::{
-        Continues, FRESH_SECONDS, PendingReason, TransferOutcome, TransferRequest, funding_source,
+        self, Continues, PendingReason, TransferOutcome, TransferRequest, funding_source,
         prefunded, unsigned_reservation,
     },
 };
@@ -39,16 +38,16 @@ use crate::{
 /// Least time left before `commit_by` to ask for another signature.
 const REQUEST_MARGIN_SECONDS: i64 = 5;
 
-/// Whether LaMarge can sign a route from `from` through `via` at once: the first take pays
-/// inside Lighter or Aster, into an escrow venue.
+/// Whether LaMarge can sign a route at once: the first take pays inside Lighter or Aster into an
+/// escrow venue.
 pub fn groupable(from: &VenueId, via: &VenueId) -> bool {
     deployments::is_venue_settled(from)
         && !deployments::is_venue_settled(via)
         && deployments::chain(via).is_some()
 }
 
-/// The second take of a route, as planned: what it pays on `via`, the least it delivers on `to`,
-/// and the highest taker fee it accepts (none without).
+/// A route's second take: what it pays on `via`, the least it delivers on `to`, its highest taker
+/// fee.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteLeg {
     amount_in: Amount,
@@ -72,13 +71,11 @@ impl RouteLeg {
 }
 
 /// A route from `from` through `via` to `to`: the first transfer pays `amount_in` for at least
-/// `min_out` into the account on `via` (the session's, or the via session's), the second pays
-/// what LaMarge leaves to continue with there, for the route's least in proportion, to
-/// `recipient` on `to`.
+/// `min_out` on `via`, the second pays what LaMarge leaves there, for the route's least in
+/// proportion.
 ///
-/// Persist the whole request (it is serializable) before the first call, then run that same
-/// request again to resume: the first transfer goes under `id`, the second under `id.2` (or a
-/// successor's `renew:<id>`).
+/// Persist the request before the first call and run it again to resume: the first transfer goes
+/// under `id`, the second under `id.2`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteRequest {
     id: ClientId,
@@ -105,9 +102,8 @@ pub struct RouteRequest {
 }
 
 impl RouteRequest {
-    /// The route `id` from `from` through `via` to `to`, funded by the venue account, no fee
-    /// accepted on its first take, run leg by leg, reading every 2 s while funds arrive, for up
-    /// to 10 minutes.
+    /// The route `id`, venue-funded, no fee on its first take, run leg by leg, polling every 2 s
+    /// for up to 10 minutes.
     pub fn new(
         id: ClientId,
         (from, via, to): (VenueId, VenueId, VenueId),
@@ -150,8 +146,7 @@ impl RouteRequest {
         self
     }
 
-    /// Funds the first transfer by a Polygon conversion ([`TransferRequest::conversion`]); run
-    /// with a sender.
+    /// Funds the first transfer by a Polygon conversion; needs a sender.
     #[must_use]
     pub const fn conversion(mut self, terms: ConversionTerms) -> Self {
         self.conversion = Some(terms);
@@ -165,16 +160,14 @@ impl RouteRequest {
         self
     }
 
-    /// Requires the route to be signed at once: a route LaMarge cannot group, or that could not
-    /// commit, ends in [`Error::RouteNotCommitted`]; going leg by leg is then the caller's call.
+    /// Requires the route to be signed at once; otherwise it ends in [`Error::RouteNotCommitted`].
     #[must_use]
     pub const fn grouped(mut self, grouped: bool) -> Self {
         self.grouped = grouped;
         self
     }
 
-    /// `then.min_out` is a floor: a second take paying less than `then.amount_in` still asks for
-    /// all of it, never a share.
+    /// Treats `then.min_out` as a floor: a smaller second take still asks for all of it.
     #[must_use]
     pub const fn keep_floor(mut self, keep: bool) -> Self {
         self.keep_floor = keep;
@@ -195,9 +188,8 @@ impl RouteRequest {
         self
     }
 
-    /// The first take's terms: into `hub`'s account on `via`.
     fn first_terms(&self, hub: Address) -> TradeTerms {
-        let terms = TradeTerms::new(
+        let mut terms = TradeTerms::new(
             self.from.clone(),
             self.via.clone(),
             self.amount_in,
@@ -205,10 +197,8 @@ impl RouteRequest {
             Recipient::Account(hub),
         )
         .funding(self.funding.clone());
-        match self.max_fee_bps {
-            Some(bps) => terms.max_fee_bps(bps),
-            None => terms,
-        }
+        terms.max_fee_bps = self.max_fee_bps;
+        terms
     }
 
     fn continues(&self) -> Continues {
@@ -223,8 +213,7 @@ impl RouteRequest {
         }
     }
 
-    /// The least a second take paying `amount` may deliver: its share of `then.min_out`, or all
-    /// of it with [`Self::keep_floor`].
+    /// Its share of `then.min_out`, or all of it with [`Self::keep_floor`].
     fn least_out(&self, amount: U256) -> Option<U256> {
         if self.keep_floor {
             return Some(self.then.min_out.get());
@@ -237,7 +226,7 @@ impl RouteRequest {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum RouteOutcome {
-    /// The first take delivered and the second, if any, ran: what was not taken waits on `via`.
+    /// The first take delivered and the second, if any, ran.
     Settled {
         /// The first transfer, as last read.
         first: TransferIntent,
@@ -265,8 +254,7 @@ pub enum RouteOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum RouteNotCommitted {
-    /// LaMarge cannot group it now: not eligible, the book or the accounts on `via` do not carry
-    /// it, or too little time is left.
+    /// LaMarge cannot group it now.
     Unavailable,
     /// `commit_by` passed before every signature was committed.
     Expired,
@@ -386,32 +374,23 @@ impl Session {
         self.route_with(request, None, None).await
     }
 
-    /// Runs a route: two transfers, each a [`Self::transfer`], the first naming the route's end,
-    /// the second paying what LaMarge leaves to continue with on `via`, in whole venue steps,
-    /// for the route's least in proportion, once a read of `via` made after the delivery shows
-    /// it there. `via` is the session of the account linked on `via`, when another than this
-    /// one: it receives the first take and pays the second. Taken take by take, the second is a
-    /// transfer from `via`: through Hyperliquid or Polymarket, its payer signs a withdrawal from
-    /// there, whatever `from` is; from GMX, its payer sends its own `transferOut`. `sender` sends
-    /// the first transfer's conversion and, with no other `via` session, the second's
-    /// `transferOut`.
+    /// Runs a route: two [`Self::transfer`]s, the second paying what LaMarge leaves on `via` once a
+    /// read shows the delivery. `via` is the session of the account linked on `via`, when another
+    /// than this one. `sender` sends the first transfer's conversion and, without another `via`
+    /// session, the second's `transferOut`.
     ///
-    /// With [`RouteRequest::grouped`], a route whose first take pays inside a venue through an
-    /// escrow venue ([`groupable`]) is signed at once: both takes are checked, signed back to
-    /// back (each signature journalled) and committed together before `commit_by`; the second is
-    /// then priced and signed before the first delivers, and paid once its funds arrive.
+    /// With [`RouteRequest::grouped`] and a [`groupable`] route, both takes are checked, signed and
+    /// committed together before `commit_by`.
     ///
-    /// Running the same request again resumes: a route LaMarge holds every signature of is
-    /// followed to its end, a continuation already opened is followed and never opened again.
+    /// Running the same request again resumes; a continuation is never opened twice.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`] before any request for a route through `from` or `to`.
-    /// - [`Error::TransactionSenderRequired`] before any request for a route through GMX not
-    ///   asked to be signed at once, without a sender for the session paying there.
-    /// - [`Error::RouteNotCommitted`] for a route asked to be signed at once that could not
-    ///   commit; it is aborted first, no payment of it in force, its first take still prepared
-    ///   to sign alone.
+    /// - [`Error::TransactionSenderRequired`] before any request for an ungrouped route through GMX
+    ///   without a sender for the session paying there.
+    /// - [`Error::RouteNotCommitted`] when a grouped route could not commit; it is aborted, its
+    ///   first take still signable alone.
     /// - As [`Self::transfer`] for each transfer.
     pub async fn route_with(
         &self,
@@ -421,7 +400,6 @@ impl Session {
     ) -> Result<RouteOutcome> {
         let span = tracing::info_span!("lamarge.route", client_transfer_id = %request.id);
         let hub = via.unwrap_or(self);
-        // The sender sends this session's transactions: the second transfer's only when it pays it.
         let hub_sender = if via.is_none() { sender } else { None };
         let run = Run { session: self, hub, request, sender, hub_sender };
         match Box::pin(run.run().instrument(span)).await {
@@ -442,8 +420,7 @@ struct Run<'a> {
     hub_sender: Option<&'a dyn TransactionSender>,
 }
 
-/// What the first take delivered on `via`, when its last part was released, and whether it was
-/// kept in the escrow's available balance there, as a grouped route's is.
+/// What the first take delivered on `via`, when, and whether it was kept in escrow.
 struct Delivered {
     received: U256,
     released: Option<DateTime<Utc>>,
@@ -463,7 +440,6 @@ impl Run<'_> {
         }
         let mut first = self.post_first().await?;
         self.check_first(&first)?;
-        // Signed at once where it can be: committed, it runs to its end with nothing left to sign.
         let held =
             first.grouped.as_ref().is_none_or(|route| route.state == GroupedRouteState::Prepared);
         if request.grouped
@@ -529,8 +505,8 @@ impl Run<'_> {
             tokio::time::sleep(request.poll_interval).await;
             fills = self.fills(take).await?;
         };
-        // What the route's own second take paid, none of it a reservation released unsigned:
-        // never continued itself, what it left goes on through a successor.
+        // The route's own second take never continues itself: what it left goes on through a
+        // successor.
         let routed = match &grouped {
             Some(route) => self.read(route.second_transfer_id).await?.take_id,
             None => None,
@@ -559,8 +535,7 @@ impl Run<'_> {
             return Ok(settled(first, paid, grouped_second));
         }
 
-        // A continuation already opened is followed, never opened again: the one recorded, else
-        // the route's latest, from the history.
+        // A continuation already opened is followed, never opened again.
         let latest_key = self.session.record_key(&format!("route-then:{}", request.id));
         let recorded = records::load::<Latest>(self.session.journal(), &latest_key).await?;
         let mut latest = match recorded {
@@ -574,7 +549,6 @@ impl Run<'_> {
         {
             latest = Some(found);
         }
-        // A replacement of a take that expired unsigned goes on through the one it replaced.
         let second_id = continuation_id(&request.id)?;
         while let Some(current) = &latest {
             let Some(replaced) = current.client_transfer_id.as_str().strip_prefix("retry:") else {
@@ -595,15 +569,13 @@ impl Run<'_> {
             paid.extend(more);
             return Ok(settled(first, paid, Some(second)));
         }
-        // One dismissed while it paid from what a recorded `transferOut` brought to the wallet:
-        // its successor pays from that too, on the same terms, never from the GMX Account, which
-        // no longer holds it.
+        // A dismissed one that paid from a recorded `transferOut`'s funds: its successor pays from
+        // those too.
         if let Some(latest) = latest.as_ref().filter(|latest| {
             latest.cancelled_at.is_some() && latest.withdraw == Some(Withdraw::Whole)
         }) && funding_source(self.session, latest).await?.is_some()
         {
-            let client_id = ClientId::new(format!("renew:{}", latest.id))
-                .map_err(|_| differs(details::CLIENT_REQUEST_ID))?;
+            let client_id = super::client_id(format!("renew:{}", latest.id))?;
             let body = SecondInput {
                 client_transfer_id: &client_id,
                 from: &latest.from,
@@ -619,20 +591,12 @@ impl Run<'_> {
                 max_fee_bps: latest.max_fee_bps,
                 withdraw: Some(Withdraw::Whole),
             };
-            let call = Call::new(&ops::POST_TRANSFER).json(&body)?;
-            let second: TransferIntent = self.hub.transport().send(call, self.hub.auth()).await?;
-            if second.client_transfer_id != client_id {
-                return Err(differs(details::CLIENT_REQUEST_ID).into());
-            }
-            let journal = self.session.journal();
-            records::save(journal, &latest_key, &Latest { transfer: second.id }, true).await?;
-            let (second, more) = self.continuing(&first, &second, &arrived).await?;
+            let (second, more) = self.post_second(&body, &latest_key, &first, &arrived).await?;
             paid.extend(more);
             return Ok(settled(first, paid, Some(second)));
         }
 
-        // What earlier continuations took or hold is not left; unknown while the venue between's
-        // fee is, read until known.
+        // Unknown while the venue between's fee is: read until known.
         let left = loop {
             first = self.read(first.id).await?;
             if let Some(left) = first.continuable {
@@ -646,13 +610,11 @@ impl Run<'_> {
         let step =
             deployments::chain(&request.via).map_or(U256::from(1u8), deployments::Chain::step);
         let amount = left.get() / step * step;
-        // What is left never goes past what the first take delivered: more would pay from the
-        // account's other funds.
+        // Never more than the first take delivered: more would pay from the account's other funds.
         if amount > arrived.received {
             return Err(differs(details::AMOUNT).into());
         }
-        // Less than a venue step, or a hundredth of the second take planned, is rounding: it
-        // waits on `via`.
+        // Less than a venue step, or a hundredth of the planned second take, is rounding.
         let planned = first_then(&first)?.amount_in.get();
         let hundredfold = amount.checked_mul(U256::from(100u8));
         if amount.is_zero() || hundredfold.is_none_or(|value| value < planned) {
@@ -660,10 +622,8 @@ impl Run<'_> {
         }
         let min_out = request.least_out(amount).ok_or(differs(details::AMOUNT_OUT))?;
         self.wait_for_funds(&first, amount, &arrived, deadline, grouped_second).await?;
-        // A successor of the latest continuation goes under `renew:<id>`, with what is left now.
         let client_id = match &latest {
-            Some(latest) => ClientId::new(format!("renew:{}", latest.id))
-                .map_err(|_| differs(details::CLIENT_REQUEST_ID))?,
+            Some(latest) => super::client_id(format!("renew:{}", latest.id))?,
             None => second_id,
         };
         let destination = request.recipient.destination();
@@ -679,23 +639,31 @@ impl Run<'_> {
             destination: (destination == Destination::Wallet).then_some(destination),
             previous_transfer_id: first.id,
             max_fee_bps: request.then.max_fee_bps,
-            // From GMX, it pays from the GMX Account the first take delivered into, never from
-            // the wallet, the account's free margin.
             withdraw: (request.via == VenueId::Gmx && !arrived.kept).then_some(Withdraw::Whole),
         };
-        let call = Call::new(&ops::POST_TRANSFER).json(&body)?;
-        let second: TransferIntent = self.hub.transport().send(call, self.hub.auth()).await?;
-        if second.client_transfer_id != client_id {
-            return Err(differs(details::CLIENT_REQUEST_ID).into());
-        }
-        records::save(self.session.journal(), &latest_key, &Latest { transfer: second.id }, true)
-            .await?;
-        let (second, more) = self.continuing(&first, &second, &arrived).await?;
+        let (second, more) = self.post_second(&body, &latest_key, &first, &arrived).await?;
         paid.extend(more);
         Ok(settled(first, paid, Some(second)))
     }
 
-    /// Refuses, before any request, a route through its own ends.
+    /// Posts the second transfer `body` names, journals it as the latest, then continues it.
+    async fn post_second(
+        &self,
+        body: &SecondInput<'_>,
+        latest_key: &str,
+        first: &TransferIntent,
+        arrived: &Delivered,
+    ) -> Step<(TransferId, Vec<Fill>)> {
+        let call = Call::new(&ops::POST_TRANSFER).json(body)?;
+        let second: TransferIntent = self.hub.transport().send(call, self.hub.auth()).await?;
+        if second.client_transfer_id != *body.client_transfer_id {
+            return Err(differs(details::CLIENT_REQUEST_ID).into());
+        }
+        records::save(self.session.journal(), latest_key, &Latest { transfer: second.id }, true)
+            .await?;
+        self.continuing(first, &second, arrived).await
+    }
+
     fn validate(&self) -> Result<()> {
         let request = self.request;
         if request.via == request.from || request.via == request.to {
@@ -711,16 +679,13 @@ impl Run<'_> {
             request.recipient,
         );
         take::validate(&then)?;
-        // Taken take by take, the second pays from GMX by its payer's own `transferOut`: checked
-        // before anything is asked, never once the first take paid. A grouped route keeps the
-        // first delivery in escrow and withdraws nothing there.
+        // A grouped route keeps the first delivery in escrow.
         if !request.grouped && request.via == VenueId::Gmx && self.hub_sender.is_none() {
             return Err(Error::TransactionSenderRequired);
         }
         Ok(())
     }
 
-    /// Creates the route's first transfer (idempotent by the request's id).
     async fn post_first(&self) -> Result<TransferIntent> {
         let request = self.request;
         let body = FirstInput {
@@ -751,8 +716,7 @@ impl Run<'_> {
     }
 
     async fn read(&self, id: TransferId) -> Result<TransferIntent> {
-        let intent = self.session.transfers().get(id).await?;
-        if intent.id == id { Ok(intent) } else { Err(differs(details::CLIENT_REQUEST_ID).into()) }
+        transfer::read(self.session, id, false).await
     }
 
     async fn fills(&self, take: TakeId) -> Result<Vec<Fill>> {
@@ -761,7 +725,6 @@ impl Run<'_> {
         Ok(answer.take.fills)
     }
 
-    /// The first transfer is the one asked: into the via account, continuing to the route's end.
     fn check_first(&self, first: &TransferIntent) -> Result<()> {
         let request = self.request;
         let chain = |venue| deployments::chain(venue).map(|chain| chain.id);
@@ -778,20 +741,11 @@ impl Run<'_> {
             && first.recipient == self.hub.address()
             && first.destination == Destination::Venue
             && first.funding.clone().unwrap_or(Funding::Venue) == request.funding
-            && first.then.as_ref().is_some_and(|then| {
-                then.to == continues.to
-                    && then.recipient == continues.recipient
-                    && then.destination.clone().unwrap_or(Destination::Venue)
-                        == request.recipient.destination()
-                    && then.amount_in == continues.amount_in
-                    && then.min_out == continues.min_out
-                    && then.max_fee_bps == continues.max_fee_bps
-            })
+            && first.then.as_ref().is_some_and(|then| continues.stated_by(then))
             && request.move_id.is_none_or(|id| first.move_id == Some(id));
         if ok { Ok(()) } else { Err(changed(details::FUNDING).into()) }
     }
 
-    /// The first transfer, leg by leg, as any transfer: its take into the via account.
     async fn first_transfer(&self) -> Result<TransferOutcome> {
         let request = self.request;
         let mut transfer =
@@ -811,9 +765,8 @@ impl Run<'_> {
         }
     }
 
-    /// Continues with `second`, checked against the route and what the first delivered, funded
-    /// as LaMarge recorded it: a delivery kept in escrow pays from the available balance there,
-    /// so nothing is withdrawn.
+    /// Continues with `second`, checked against the route and the first delivery; a delivery kept
+    /// in escrow pays from there.
     async fn continuing(
         &self,
         first: &TransferIntent,
@@ -836,10 +789,9 @@ impl Run<'_> {
         let latest_key = self.session.record_key(&format!("route-then:{}", request.id));
         records::save(self.session.journal(), &latest_key, &Latest { transfer: second.id }, true)
             .await?;
-        // The TypeScript asks `wallet` for a kept delivery but follows the intent's own funding:
-        // the continuation is posted without one, so it is the venue's.
+        // Posted without a funding, the continuation is the venue's.
         let funding = second.funding.clone().unwrap_or(Funding::Venue);
-        let terms = TradeTerms::new(
+        let mut terms = TradeTerms::new(
             request.via.clone(),
             request.to.clone(),
             second.amount_in,
@@ -847,10 +799,7 @@ impl Run<'_> {
             request.recipient,
         )
         .funding(funding);
-        let terms = match request.then.max_fee_bps {
-            Some(bps) => terms.max_fee_bps(bps),
-            None => terms,
-        };
+        terms.max_fee_bps = request.then.max_fee_bps;
         let mut transfer = TransferRequest::new(second.client_transfer_id.clone(), terms)
             .poll_interval(request.poll_interval)
             .arrival_timeout(request.arrival_timeout);
@@ -888,8 +837,7 @@ impl Run<'_> {
         }
     }
 
-    /// The venue between credits the delivery after its release, the escrow a delivery kept
-    /// there: the second transfer waits for a read that shows it.
+    /// Waits for a read showing the delivery credited.
     async fn wait_for_funds(
         &self,
         first: &TransferIntent,
@@ -899,13 +847,9 @@ impl Run<'_> {
         second: Option<TransferId>,
     ) -> Step<()> {
         let request = self.request;
-        loop {
+        let credited = || async {
             let balances = self.hub.account().balances().await?;
-            let row = balances
-                .iter()
-                .find(|row| row.venue == request.via)
-                .filter(|row| row.address == self.hub.address())
-                .ok_or(changed(details::LINKED_ACCOUNT))?;
+            let row = super::linked(&balances, &request.via, self.hub.address())?;
             let now = self.hub.transport().now();
             let (held, read) = held(row, arrived.kept, now);
             let after = match (read, arrived.released) {
@@ -913,18 +857,15 @@ impl Run<'_> {
                 (Some(_), None) => true,
                 _ => false,
             };
-            if after && held.is_some_and(|held| held >= amount) {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(pending(first.clone(), second, PendingReason::ArrivalUnconfirmed));
-            }
-            tokio::time::sleep(request.poll_interval).await;
-        }
+            Ok((after && held.is_some_and(|held| held >= amount)).then_some(()))
+        };
+        poll_until(deadline, request.poll_interval, credited)
+            .await?
+            .ok_or_else(|| pending(first.clone(), second, PendingReason::ArrivalUnconfirmed))
     }
 
-    /// Prepares the route, checks and signs both takes, and commits them together. Any failure
-    /// before the commit aborts the route; an uncertain commit is left to the next run.
+    /// Prepares, signs and commits both takes. Any failure before the commit aborts the route; an
+    /// uncertain commit is left to the next run.
     async fn sign_route(&self, first: &TransferIntent) -> Result<()> {
         let (session, request) = (self.session, self.request);
         let first_input = TakeInput {
@@ -935,8 +876,7 @@ impl Run<'_> {
             let call = Call::new(&ops::POST_TAKE).json(&first_input)?;
             session.transport().send::<TakePreparation>(call, session.auth()).await?;
         }
-        // Paid from Aster, the first take's request is issued again right before it is signed,
-        // last: no wait to send it.
+        // An Aster request is issued again right before it is signed, last.
         let reissue = request.from == VenueId::Aster;
         let call = Call::new(&ops::PREPARE_GROUPED_ROUTE)
             .segment(first.id)
@@ -966,7 +906,6 @@ impl Run<'_> {
         }
         let signed = match self.sign_both(first, preparation).await {
             Ok(signed) => signed,
-            // An Aster request maybe issued again leaves the route to resume, its signatures kept.
             Err(Error::AsterRequestUncertain) => return Err(Error::AsterRequestUncertain),
             Err(error) => {
                 self.abandon(first.id, &route).await;
@@ -996,8 +935,7 @@ impl Run<'_> {
             }
             Ok(_) => Err(differs(details::STATE).into()),
             Err(error) => {
-                // A confirmed refusal ends this attempt; an uncertain outcome is recovered on the
-                // next run.
+                // An uncertain outcome is recovered on the next run.
                 if let Some(reason) = refusal(&error) {
                     self.abandon(first.id, &route).await;
                     let reason = if reason == RouteNotCommitted::Expired {
@@ -1015,9 +953,8 @@ impl Run<'_> {
         }
     }
 
-    /// Both takes checked and signed, the shortest-lived request last: an Aster request LaMarge
-    /// issues again right before it is signed, else the first take's. `None` when `commit_by` is
-    /// too close to ask for another signature.
+    /// Signs both takes, the shortest-lived request last. `None` when `commit_by` is too close to
+    /// ask for another signature.
     async fn sign_both(
         &self,
         first: &TransferIntent,
@@ -1043,17 +980,14 @@ impl Run<'_> {
         let balances = self.session.account().balances().await?;
         let first_intent =
             take::intent(self.session, &request.first_terms(self.hub.address()), &balances)?;
-        let then = TradeTerms::new(
+        let mut then = TradeTerms::new(
             second.from.clone(),
             second.to.clone(),
             second.amount_in,
             second.min_out,
             request.recipient,
         );
-        let then = match second.max_fee_bps {
-            Some(bps) => then.max_fee_bps(bps),
-            None => then,
-        };
+        then.max_fee_bps = second.max_fee_bps;
         let hub_balances = if std::ptr::eq(self.hub, self.session) {
             balances
         } else {
@@ -1125,7 +1059,6 @@ fn continuation_id(id: &ClientId) -> Result<ClientId> {
         .map_err(|_| Error::InvalidRequest("the route's id leaves no room for `.2`".into()))
 }
 
-/// What the first take delivered, once its last part was released or none can deliver any more.
 fn delivered(fills: &[Fill]) -> Option<Delivered> {
     let done = |fill: &Fill| {
         fill.maker_leg == MakerLeg::Claimed
@@ -1151,18 +1084,16 @@ fn delivered(fills: &[Fill]) -> Option<Delivered> {
     Some(Delivered { received, released, kept })
 }
 
-/// What `row` holds for a continuation, and when that was read: the escrow balance for a
-/// delivery kept there, else the withdrawable margin net of its fee, plus the escrow balance on
-/// an escrow venue.
+/// What `row` holds for a continuation: the escrow balance for a kept delivery, else withdrawable
+/// margin net of fee plus escrow balance.
 fn held(row: &Balance, kept: bool, now: DateTime<Utc>) -> (Option<U256>, Option<DateTime<Utc>>) {
     if kept {
         return (prefunded(row, now), row.chain_read_at);
     }
-    let fresh = row.read_at.is_some_and(|at| (now - at).num_seconds() < FRESH_SECONDS);
+    let fresh = crate::funds::fresh(row.read_at, now);
     let margin = row.withdrawable.filter(|_| fresh).and_then(|withdrawable| {
         withdrawable.get().checked_sub(row.withdrawal_fee.unwrap_or(Amount::ZERO).get())
     });
-    // From GMX the continuation pays from the GMX Account alone.
     let escrow = if deployments::is_venue_settled(&row.venue) || row.venue == VenueId::Gmx {
         U256::ZERO
     } else {
@@ -1171,7 +1102,6 @@ fn held(row: &Balance, kept: bool, now: DateTime<Utc>) -> (Option<U256>, Option<
     (margin.and_then(|margin| margin.checked_add(escrow)), row.read_at)
 }
 
-/// Whether `error` confirms no commit was accepted, and why.
 fn refusal(error: &Error) -> Option<RouteNotCommitted> {
     let api = error.api()?;
     if error.code() == Some(&ErrorCode::TakeExpired) {

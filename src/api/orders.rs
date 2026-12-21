@@ -14,15 +14,11 @@ use crate::{
 };
 
 impl Orders<'_> {
-    /// Capital pools, open orders and orders holding funds, plus the latest 50 empty closed or
-    /// failed ones, oldest first; a quoter sees its identity's only. With `client_order_id`, the
-    /// one order it names, if any. Over 1000 the server answers `SNAPSHOT_TOO_LARGE`: page with
+    /// Pools, open and funded orders plus the latest 50 closed or failed, oldest first; with
+    /// `client_order_id`, that one. Over 1000 the server answers `SNAPSHOT_TOO_LARGE`: use
     /// [`history`](Self::history).
     pub async fn list(&self, client_order_id: Option<&ClientId>) -> Result<Vec<Order>> {
-        let mut call = Call::new(&ops::GET_ORDERS);
-        if let Some(id) = client_order_id {
-            call = call.query("client_order_id", id);
-        }
+        let call = Call::new(&ops::GET_ORDERS).query_opt("client_order_id", client_order_id);
         self.inner.send(call, self.auth).await
     }
 
@@ -41,8 +37,7 @@ impl Orders<'_> {
         history(self.inner, self.auth, &ops::GET_ORDER_HISTORY, page).await
     }
 
-    /// Every order, newest first, reading pages of `page_size` (clamped to `1..=500`) as
-    /// consumed. The stream owns what it needs, so it outlives the handle.
+    /// Every order, newest first, in pages of `page_size` (clamped to `1..=500`).
     pub fn history_stream(
         &self,
         page_size: u16,

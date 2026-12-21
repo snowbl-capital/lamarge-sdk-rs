@@ -356,8 +356,6 @@ async fn sessions_sharing_a_journal_withdraw_once() {
     assert_eq!(count(&harness, "POST", SUBMIT).await, 1);
 }
 
-/// One case per input the flow supplies to the checks: the clock, the linked venue wallet and
-/// the session address. Each shows that nothing is signed, submitted or saved.
 #[tokio::test]
 async fn a_failed_check_signs_nothing() {
     type Build = fn(Address) -> Value;
@@ -447,7 +445,6 @@ async fn the_account_withdrawn_from_must_be_the_sessions() {
     assert_eq!(count(&harness, "POST", PREPARE).await, 0);
 }
 
-/// `withdraw.test.ts` "a standard Hyperliquid account withdraws from trade.xyz as asked".
 #[tokio::test]
 async fn a_standard_hyperliquid_account_withdraws_from_trade_xyz_as_asked() {
     let mut from_xyz = hyperliquid_withdrawal();
@@ -473,8 +470,6 @@ async fn a_standard_hyperliquid_account_withdraws_from_trade_xyz_as_asked() {
     assert!(matches!(session.withdraw(&elsewhere).await, Err(Error::InvalidRequest(_))));
 }
 
-/// Aster limits each chain on its own: the withdrawal goes to the chain asked, then the session
-/// signs the envelope Aster relays it in, at BSC's chain id, fresh at each submission.
 #[tokio::test]
 async fn an_aster_withdrawal_goes_to_the_chain_asked_in_the_accounts_own_envelope() {
     let journal = Journal::new(MemoryStore::new());
@@ -509,8 +504,6 @@ async fn an_aster_withdrawal_goes_to_the_chain_asked_in_the_accounts_own_envelop
     assert_eq!(count(&harness, "POST", SUBMIT).await, 1);
 }
 
-/// A fee cap: an Aster withdrawal prepared with a higher fee signs nothing; one within it goes,
-/// and the cap goes with an Aster withdrawal to the signer only.
 #[tokio::test]
 async fn an_aster_withdrawal_above_its_fee_cap_signs_nothing() {
     let journal = Journal::new(MemoryStore::new());
@@ -552,8 +545,6 @@ async fn an_aster_withdrawal_prepared_to_another_chain_signs_nothing() {
     assert_eq!(count(&harness, "POST", SUBMIT).await, 0);
 }
 
-/// A resumed Aster withdrawal is submitted again with the same signature in a fresh envelope:
-/// one the server already recorded ignores it, one it never saw needs it.
 #[tokio::test]
 async fn a_saved_aster_withdrawal_is_submitted_again_in_a_fresh_envelope() {
     let answers =

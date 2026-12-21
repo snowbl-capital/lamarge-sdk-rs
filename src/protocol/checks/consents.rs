@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use alloy_dyn_abi::DynSolValue;
 use alloy_primitives::{Address, B256, U256};
-use alloy_sol_types::{SolStruct, SolValue};
+use alloy_sol_types::SolStruct;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,7 +21,7 @@ use crate::{
     error::VerificationError,
     model::{EscrowChain, EscrowOrder, Fill, FillRole, MakerLeg, PaymentLeg, ToSign, ToSignKind},
     protocol::{
-        eip712::{self, Schema},
+        eip712::{self, Schema, sol_schema},
         signing::Verified,
     },
     types::{Amount, OrderId, VenueId},
@@ -30,7 +30,7 @@ use crate::{
 mod schemas {
     alloy_sol_types::sol! {
         /// An owner's withdrawal of an order's available balance.
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct Withdrawal {
             address owner;
             bytes32 offerId;
@@ -42,7 +42,7 @@ mod schemas {
         }
 
         /// A maker's consent to give a locked payment back before its refund time.
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct RefundPayment {
             address payer;
             bytes32 swapId;
@@ -53,23 +53,7 @@ mod schemas {
 
 use schemas::{RefundPayment, Withdrawal};
 
-macro_rules! schema {
-    ($($schema:ident),*) => {$(
-        impl Schema for $schema {
-            const PRIMARY: &'static str = <$schema as SolStruct>::NAME;
-
-            fn encode_type() -> Cow<'static, str> {
-                <$schema as SolStruct>::eip712_encode_type()
-            }
-
-            fn decode(value: &DynSolValue) -> Option<Self> {
-                <$schema as SolValue>::abi_decode(&value.abi_encode()).ok()
-            }
-        }
-    )*};
-}
-
-schema!(Withdrawal, RefundPayment);
+sol_schema!(Withdrawal: true, RefundPayment: true);
 
 /// How long a withdrawal signature may be good for, and the clock's margin.
 const WITHDRAWAL_SECONDS: i64 = 3_600 + 60;

@@ -101,7 +101,7 @@ pub struct CredentialRotated {
 }
 
 /// `POST /v1/credentials` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CredentialInput {
     pub(crate) name: String,
     pub(crate) quote_signer: Address,
@@ -111,7 +111,7 @@ pub(crate) struct CredentialInput {
 }
 
 /// `POST /v1/credentials/{id}/rotate` body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RotationBody {
     /// Unix seconds.
     pub(crate) expires_at: u64,

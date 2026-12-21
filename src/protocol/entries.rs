@@ -1,5 +1,5 @@
-//! The protocol's entry points the internal checks do not already provide under the TypeScript
-//! SDK's names: its pins as tables, its checks' venue-specific forms, and the payloads it builds.
+//! Entry points under the TypeScript SDK's names that the internal checks do not already provide:
+//! pins as tables, venue-specific checks and payload builders.
 
 use alloy_dyn_abi::TypedData;
 use alloy_primitives::{Address, B256, U256};
@@ -32,7 +32,7 @@ use crate::{
 pub const LIGHTER_CHAIN_ID: u64 = deployments::LIGHTER.id;
 /// Lighter's public API, read directly so account data does not depend on LaMarge.
 pub const LIGHTER_API: &str = crate::transport::LIGHTER_API;
-/// The index of production's Lighter API key, which sends a taker's transfers.
+/// Production's Lighter API key index, which sends a taker's transfers.
 pub const TAKER_API_KEY: u8 = deployments::slots(EscrowEnvironment::Production).lighter_key_index;
 /// The Lighter API key indexes of every environment.
 pub const TAKER_API_KEYS: [u8; 2] = [
@@ -48,17 +48,16 @@ pub struct RelayPins {
     pub depository: Address,
     /// `HyperCore`'s depository account, which receives the payer's `SendAsset`.
     pub hyperliquid_depository: Address,
-    /// The router that runs destination calls and executes EVM payouts, on every EVM chain.
+    /// The router that runs destination calls and EVM payouts, on every EVM chain.
     pub router: Address,
-    /// The solver every order names: it is credited the deposit and owes the fill or the refund.
+    /// The solver every order names: credited the deposit, it owes the fill or the refund.
     pub solver: Address,
     /// The solver's chain.
     pub solver_chain_id: &'static str,
 }
 
-/// Relay (relay.link), the external bridge LaMarge plans and tracks: an order is accepted only if
-/// its hash, contracts, solver, recipients and amounts match what these pins and the caller's
-/// terms rebuild.
+/// Relay (relay.link) pins: an order is accepted only if these pins and the caller's terms rebuild
+/// it.
 pub const RELAY: RelayPins = RelayPins {
     depository: relay::DEPOSITORY,
     hyperliquid_depository: relay::HYPERLIQUID_DEPOSITORY,
@@ -75,8 +74,8 @@ pub struct VenueDeposits {
     pub gmx: Address,
     /// GMX's multichain vault on Arbitrum.
     pub gmx_vault: Address,
-    /// LaMarge's `RelayCredit`, the same address on Polygon and BSC: it deposits the router's
-    /// whole balance into a Polymarket or Aster account.
+    /// LaMarge's `RelayCredit` on Polygon and BSC: deposits the router's whole balance into a
+    /// Polymarket or Aster account.
     pub relay_credit: Address,
 }
 
@@ -92,9 +91,8 @@ pub fn decimals_of(venue: &VenueId) -> Result<u8, VerificationError> {
     deployments::chain(venue).map(|chain| chain.decimals).ok_or(unsupported(details::VENUE))
 }
 
-/// Whether `venue`'s requests may name `contract` as their escrow: on an escrow venue, any
-/// pinned deployment of its chain, whichever environment's; on a venue settled inside itself, its
-/// one pinned signing domain.
+/// Whether `venue`'s requests may name `contract` as their escrow: any pinned deployment of its
+/// chain, or a venue settled inside itself's one pinned signing domain.
 pub fn is_pinned_escrow(venue: &VenueId, contract: Address) -> bool {
     let Some(chain) = deployments::chain(venue) else {
         return false;
@@ -106,10 +104,9 @@ pub fn is_pinned_escrow(venue: &VenueId, contract: Address) -> bool {
     }
 }
 
-/// Checks that every escrow request among `items` is signed in a pinned domain, whichever
-/// environment's: a `fund` or `pay_take` in a pinned escrow, a `quote_set` in a pinned escrow or a
-/// venue's own signing domain. A request of another kind is not looked at. Refused with
-/// `Deployment`, `escrow`, at the request's index.
+/// Checks that every `fund`, `pay_take` or `quote_set` among `items` is signed in a pinned domain,
+/// whichever environment's (`Deployment`, `escrow`, at the request's index). Other kinds are
+/// ignored.
 pub fn require_signing_domains(items: &[ToSign]) -> Result<(), VerificationError> {
     for (index, item) in items.iter().enumerate() {
         let quote_set = item.kind == ToSignKind::QuoteSet;
@@ -136,13 +133,11 @@ pub fn require_signing_domains(items: &[ToSign]) -> Result<(), VerificationError
     Ok(())
 }
 
-/// Checks a request to sign on `venue` before any wallet prompt: its exact EIP-712 types and a
-/// domain `environment` pins. A `QuoteSet`, `FundOffer`, `PayTake` or `CloseOrders` is signed in
-/// the environment's escrow on the venue's chain (a venue settled inside itself signs quote sets
-/// only, in its own domain); a `Permit` in the domain of the venue's token, to that escrow. Any
-/// other primary type is refused (`Differs`, `primaryType`). Stricter than the TypeScript SDK's
-/// `checkEscrowTyped`, which accepts any pinned environment's escrow: the escrow is
-/// `environment`'s.
+/// Checks a request to sign on `venue` before any wallet prompt: exact EIP-712 types, in
+/// `environment`'s escrow on the venue's chain (a venue settled inside itself signs only quote
+/// sets, in its own domain), or a `Permit` to that escrow. Other primary types are refused
+/// (`Differs`, `primaryType`). Unlike the TypeScript `checkEscrowTyped`, only `environment`'s
+/// escrow is accepted.
 pub fn check_escrow_typed(
     typed: &Value,
     venue: &VenueId,
@@ -175,8 +170,8 @@ pub fn check_escrow_typed(
     Ok(())
 }
 
-/// Checks that `deadline` (Unix seconds) is after `now` and at most `seconds` ahead of it, with a
-/// 30-second clock margin (`Stale`, `deadline`).
+/// Checks that `deadline` (Unix seconds) is after `now` and at most `seconds` (+30 s) ahead
+/// (`Stale`, `deadline`).
 pub fn check_deadline(
     deadline: U256,
     seconds: i64,
@@ -189,12 +184,11 @@ pub fn check_deadline(
     }
 }
 
-/// The fields of each `LockPayment` a `PayTake`'s typed data names: `LockPayment`'s fields.
+/// `LockPayment`'s fields.
 const LOCK_PAYMENT_FIELDS: usize = 15;
 
-/// The payments of a `PayTake`'s typed data, as the server wrote them: one to eight, each with
-/// exactly `LockPayment`'s fields (`Differs`, `payments`). Their values are checked by
-/// [`check_take`](super::check_take).
+/// A `PayTake`'s one to eight payments, each with exactly `LockPayment`'s fields (`Differs`,
+/// `payments`); [`check_take`](super::check_take) checks their values.
 pub fn take_payments(typed: &Value) -> Result<Vec<&Map<String, Value>>, VerificationError> {
     let error = differs(details::PAYMENTS);
     let payments = typed.pointer("/message/payments").and_then(Value::as_array).ok_or(error)?;
@@ -209,9 +203,8 @@ pub fn take_payments(typed: &Value) -> Result<Vec<&Map<String, Value>>, Verifica
     Ok(payments)
 }
 
-/// Checks a send (`send`) or a withdrawal of `amount` by `signer` to `destination` on `venue` at
-/// `now`: [`check_send`](super::check_send) or [`check_withdrawal`](super::check_withdrawal). A
-/// Polymarket operation (`Op`) is only a send. `dex` as either takes it.
+/// [`check_send`](super::check_send) when `send`, else
+/// [`check_withdrawal`](super::check_withdrawal). A Polymarket operation (`Op`) is only a send.
 #[expect(
     clippy::too_many_arguments,
     reason = "the TypeScript checkTransfer, argument for argument"
@@ -235,27 +228,25 @@ pub fn check_transfer(
     }
 }
 
-/// Checks an Aster request (`Message{msg}` in Aster's signing domain at `chain_id`: its
-/// transfers' chain, BSC's for agent approvals, a withdrawal's own chain for its envelope) and returns its `msg`.
+/// Checks an Aster request ([`aster_request`]) and returns its `msg`.
 pub fn check_aster_request(typed: &Value, chain_id: u64) -> Result<String, VerificationError> {
     Ok(eip712::parse_in::<Message>(typed, &aster::domain(chain_id))?.message.msg)
 }
 
-/// `Message{msg}` in Aster's signing domain at `chain_id`: its transfers' chain, BSC's for
-/// agent approvals, a withdrawal's own chain for its envelope.
+/// `Message{msg}` in Aster's signing domain at `chain_id`: Aster's transfer chain, BSC for agent
+/// approvals, or a withdrawal's own chain for its envelope.
 pub fn aster_request(msg: &str, chain_id: u64) -> TypedData {
     eip712::typed(&Message { msg: msg.to_owned() }, aster::domain(chain_id))
 }
 
-/// Reads an Aster transfer between accounts: its request at Aster's transfer chain, whose `msg`
-/// is exactly `asset=USDT&amount=…&toAddress=…&clientTranId=…&nonce=…&user=…` (`Differs`,
-/// `aster transfer`).
+/// Reads an Aster transfer between accounts, whose `msg` is exactly
+/// `asset=USDT&amount=…&toAddress=…&clientTranId=…&nonce=…&user=…` (`Differs`, `aster transfer`).
 pub fn aster_transfer(typed: &Value) -> Result<aster::Transfer, VerificationError> {
     Ok(take::aster_transfer(typed)?.1)
 }
 
-/// Base units of USDT as Aster takes them: a decimal amount of six decimals at most, rounded up
-/// so the recipient never gets less. `None` above `2^256 - 1`.
+/// USDT base units rounded up to Aster's six decimals, so the recipient never gets less. `None`
+/// above `2^256 - 1`.
 pub fn aster_amount(units: U256) -> Option<String> {
     let decimals = deployments::ASTER.decimals;
     let rounded = deployments::venue_units(units, &VenueId::Aster)?;
@@ -267,9 +258,8 @@ pub fn aster_amount(units: U256) -> Option<String> {
     Some(if fraction.is_empty() { whole.to_string() } else { format!("{whole}.{fraction}") })
 }
 
-/// Checks that an Aster `transfer` pays `fill`'s `amount_in`, as Aster carries it in six decimals
-/// rounded up, from its payer to its maker's recipient, under the fill's id (`Differs`,
-/// `aster transfer`).
+/// Checks that an Aster `transfer` pays `fill`'s `amount_in` (rounded up to six decimals) from its
+/// payer to its maker's recipient, under the fill's id (`Differs`, `aster transfer`).
 pub fn check_aster_transfer(
     transfer: &aster::Transfer,
     fill: &Fill,
@@ -285,9 +275,8 @@ pub fn check_aster_transfer(
     if ok { Ok(()) } else { Err(differs(details::ASTER_TRANSFER)) }
 }
 
-/// [`check_take`](super::check_take) of a take paid from an escrow venue (Hyperliquid,
-/// Polymarket, GMX): its one `PayTake`. A take paid from another venue is refused
-/// (`Unsupported`, `venue`).
+/// [`check_take`](super::check_take) of a take paid from an escrow venue: its one `PayTake`.
+/// Another venue is refused (`Unsupported`, `venue`).
 pub fn check_take_intent(
     prepared: &TakePreparation,
     intent: &TakeIntent,
@@ -301,9 +290,8 @@ pub fn check_take_intent(
     take::check_take(prepared, intent, reads, environment, now)
 }
 
-/// [`check_take`](super::check_take) of a take paid from Lighter: the owner message of the one
-/// transfer paying exactly its fill from the payer's linked account. A take paid from another
-/// venue is refused (`Unsupported`, `venue`).
+/// [`check_take`](super::check_take) of a take paid from Lighter: the owner message of the
+/// transfer paying exactly its fill. Another venue is refused (`Unsupported`, `venue`).
 pub fn check_lighter_take_intent(
     prepared: &TakePreparation,
     intent: &TakeIntent,
@@ -317,9 +305,8 @@ pub fn check_lighter_take_intent(
     take::check_take(prepared, intent, reads, environment, now)
 }
 
-/// [`check_take`](super::check_take) of a take paid from Aster: the payer's transfer of its fill's
-/// amount to the maker's account under the fill id, its nonce far enough ahead for LaMarge to
-/// relay it and within Aster's window when relayed. A take paid from another venue is refused
+/// [`check_take`](super::check_take) of a take paid from Aster: the payer's transfer of its fill,
+/// its nonce within Aster's window when LaMarge relays it. Another venue is refused
 /// (`Unsupported`, `venue`).
 pub fn check_aster_take_intent(
     prepared: &TakePreparation,
@@ -334,11 +321,9 @@ pub fn check_aster_take_intent(
     take::check_take(prepared, intent, reads, environment, now)
 }
 
-/// Checks a route's second transfer, as LaMarge made it, against the route's first (`first`,
-/// whose `then` names the route's end): it continues the first from its destination, paid by the
-/// hub `hub` to the route's recipient, spends no more than `delivers` (what the first take
-/// delivers on the hub venue) and at least 1% of the plan, at the planned price, and withdraws
-/// nothing (`Changed`, `destination` or `amount`).
+/// Checks a route's second transfer against `first`: paid by `hub` to the route's recipient, it
+/// spends at most `delivers` (the first take's delivery) and at least 1% of the plan, at the
+/// planned price, and withdraws nothing (`Changed`, `destination` or `amount`).
 pub fn check_route_intent(
     first: &TransferIntent,
     second: &TransferIntent,
@@ -366,9 +351,8 @@ pub fn check_route_intent(
     if ok { Ok(()) } else { Err(changed(details::AMOUNT)) }
 }
 
-/// What a bridge of `amount_in` (origin base units) must do for the move `request`:
-/// [`BridgeTerms::for_move`]. [`BridgeTerms::from_wallet`] starts it from the payer's wallet on
-/// the origin chain instead.
+/// [`BridgeTerms::for_move`]: what a bridge of `amount_in` (origin base units) must do for
+/// `request`.
 pub fn bridge_expectation(
     request: &MoveRequest,
     recipient: MoveRecipient,
@@ -377,9 +361,8 @@ pub fn bridge_expectation(
     BridgeTerms::for_move(request, recipient, amount_in)
 }
 
-/// Checks Relay's `order` (`protocol.v2.orderData`) against `expect` at `now` (Unix seconds) and
-/// returns its id: its hash, solver, input, refunds, output, recipient, floor and calls are the
-/// ones the pins and `expect` rebuild.
+/// Checks Relay's `order` (`protocol.v2.orderData`) against the pins and `expect` at `now` (Unix
+/// seconds) and returns its id.
 pub fn check_bridge_order(
     order: &Value,
     expect: &BridgeTerms,
@@ -388,13 +371,9 @@ pub fn check_bridge_order(
     relay::check_bridge_order(order, &expect.expectation(), now).map(|checked| checked.id)
 }
 
-/// Checks a CCTP bridge's `order.data` (the burn's terms and transactions) against `expect` for
-/// `provider` (`cctp_fast` or `cctp_standard`) and returns the burn's id (the keccak256 of its call)
-/// and the transactions to send: the `approve` of Circle's `TokenMessengerV2`, needed only when the
-/// allowance is short, then the burn. The burn leaves the payer's USDC on the origin chain for
-/// exactly `amount_in`, its fee leaving at least the part's floor; into `HyperCore` it mints to
-/// Circle's forwarder, the only caller, for the move's recipient; to a wallet it mints to the
-/// recipient, never to one of Circle's contracts.
+/// Checks a CCTP bridge's `order.data` against `expect` for `provider` (`cctp_fast` or
+/// `cctp_standard`) and returns the burn's id (keccak256 of its call) and the transactions: the
+/// `approve`, needed only when the allowance is short, then the burn.
 pub fn check_cctp_burn(
     data: &Value,
     expect: &BridgeTerms,
@@ -404,9 +383,8 @@ pub fn check_cctp_burn(
         .map(|checked| (checked.id, checked.transactions))
 }
 
-/// The `HyperCore` `SendAsset` of `amount` (6 decimals) to Relay's depository, nonce `nonce`, in
-/// Hyperliquid's signing domain. It leaves from the bridge's `source_dex`: the payer's perps
-/// (`""`) or, for a unified account, `"spot"`; anything else, or none, is refused (`Differs`,
+/// The `HyperCore` `SendAsset` of `amount` (6 decimals) to Relay's depository, from `source_dex`
+/// `""` (perps) or `"spot"` (a unified account); anything else is refused (`Differs`,
 /// `sourceDex`).
 pub fn bridge_send_asset(
     amount: U256,
@@ -428,9 +406,8 @@ fn link_name(venue: &VenueId) -> Option<&'static str> {
     }
 }
 
-/// Checks the message `address` signs to be linked on `venue` under `master`: its six lines,
-/// naming all three, `nonce` and `expires_at`, valid ten minutes at most from `now`. Returns the
-/// text to sign with `personal_sign`, signable until it expires.
+/// Checks the account-link message `address` signs on `venue` under `master`, valid at most ten
+/// minutes from `now`, and returns the text to sign with `personal_sign`.
 pub fn check_link_challenge(
     message: &str,
     nonce: &str,

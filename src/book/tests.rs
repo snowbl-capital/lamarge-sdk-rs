@@ -572,7 +572,6 @@ fn book_errors_map_to_sdk_errors() {
     assert_eq!(OVERFLOW.to_string(), "invalid book: amount beyond 2^256 - 1");
 }
 
-/// `book.test.ts` "… a wallet's minimum per part": the floor of a take, as the venues list it.
 #[test]
 fn a_takes_floor_is_the_venues_release_minimum_or_the_wallets_per_part() {
     let mut polymarket = crate::testing::json::fixture("venue");
@@ -598,8 +597,6 @@ fn a_takes_floor_is_the_venues_release_minimum_or_the_wallets_per_part() {
     assert_eq!(floor(VenueId::Gmx, false), Floor::default());
 }
 
-/// Hyperliquid → Aster as the book showed it: the best level, drawn whole, would leave 0.218533,
-/// below the next level's minimum.
 #[test]
 fn a_full_level_leaves_a_later_one_its_minimum() {
     const ASTER: u128 = 1_000_000_000_000;
@@ -626,8 +623,6 @@ fn a_full_level_leaves_a_later_one_its_minimum() {
     );
 }
 
-/// Giving the best level's room to a pricier one is kept only if it delivers no less: here it
-/// would pay 5.05 for 4.95 where the best level alone gives 5 for 5.
 #[test]
 fn leaving_room_never_delivers_less() {
     let pricier = plain(
@@ -641,8 +636,6 @@ fn leaving_room_never_delivers_less() {
     assert_eq!(minimum(&pricier, &none().floor(floor(5_000_000, 0))), Some(5_000_000));
 }
 
-/// The venue's minimum deposit holds for the take as matched: here the best level alone falls
-/// short of it, the two levels together meet it.
 #[test]
 fn the_total_floor_counts_the_room_left() {
     let gap = plain(

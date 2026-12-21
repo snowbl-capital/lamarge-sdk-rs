@@ -35,17 +35,14 @@ impl Account<'_> {
         self.inner.send(Call::new(&ops::GET_VENUE_SETUP).segment(venue), self.auth).await
     }
 
-    /// The session address's wallet funds on `venue`'s escrow chain; with `take`, as that
-    /// unpaid take may spend them (`GET /v1/wallets/{venue}`).
+    /// The session address's wallet funds on `venue`'s escrow chain; with `take`, as that take may
+    /// spend them.
     pub async fn wallet_funding(
         &self,
         venue: &VenueId,
         take: Option<TakeId>,
     ) -> Result<WalletFunding> {
-        let mut call = Call::new(&ops::GET_WALLET_FUNDING).segment(venue);
-        if let Some(take) = take {
-            call = call.query("take_id", take);
-        }
+        let call = Call::new(&ops::GET_WALLET_FUNDING).segment(venue).query_opt("take_id", take);
         self.inner.send(call, self.auth).await
     }
 

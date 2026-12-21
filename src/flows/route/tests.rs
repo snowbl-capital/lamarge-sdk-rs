@@ -1,7 +1,6 @@
-//! Route tests, ported from `sdk-ts/src/grouped.test.ts`, `route.test.ts` and
-//! `route-grouped.test.ts` (each test names its source), on a stateful mock of the routes a route
-//! reads and writes. Every continuation answers with a take already paid, which the transfer flow
-//! recovers without signing: the take flow's own tests cover signing it.
+//! Route tests ported from `sdk-ts/src/grouped.test.ts`, `route.test.ts` and
+//! `route-grouped.test.ts`. Continuations answer with a take already paid: the take flow's tests
+//! cover signing.
 #![expect(
     clippy::too_many_lines,
     clippy::unnecessary_wraps,
@@ -396,8 +395,6 @@ fn transfer_id(id: &str) -> Option<TransferId> {
     Some(id.parse().unwrap())
 }
 
-/// `grouped.test.ts` "a route signed at once signs its two requests back to back, checked as any
-/// take's, and commits them together".
 #[tokio::test]
 async fn a_grouped_route_signs_both_takes_back_to_back_and_commits_them_together() {
     let mocked = Mocked::new().await;
@@ -420,7 +417,6 @@ async fn a_grouped_route_signs_both_takes_back_to_back_and_commits_them_together
     assert_eq!((second_transfer, state.aborts), (transfer_id(SECOND), 0));
 }
 
-/// "an unavailable grouped route throws with nothing signed".
 #[tokio::test]
 async fn an_unavailable_grouped_route_ends_with_nothing_signed() {
     let refusal = ResponseTemplate::new(409).set_body_json(json!({"error": {
@@ -435,7 +431,6 @@ async fn an_unavailable_grouped_route_ends_with_nothing_signed() {
     assert!(mocked.state.lock().unwrap().commits.is_empty());
 }
 
-/// "a second take paying more than the first delivers ... is refused and the route aborted".
 #[tokio::test]
 async fn a_second_take_paying_more_than_the_first_delivers_aborts_the_route() {
     let mocked = Mocked::with(|state| state.second["amount_in"] = json!("2000001")).await;
@@ -449,7 +444,6 @@ async fn a_second_take_paying_more_than_the_first_delivers_aborts_the_route() {
     assert_eq!((aborts, commits, mocked.signed()), (1, 0, 0));
 }
 
-/// "too little time left aborts the route and throws, nothing signed".
 #[tokio::test]
 async fn too_little_time_left_aborts_with_nothing_signed() {
     let mocked = Mocked::with(|state| state.route["commit_by"] = json!(time(3))).await;
@@ -460,7 +454,6 @@ async fn too_little_time_left_aborts_with_nothing_signed() {
     assert_eq!(mocked.state.lock().unwrap().aborts, 1);
 }
 
-/// "a refused commit aborts the route, forgets signatures and exposes its deadline".
 #[tokio::test]
 async fn a_refused_commit_aborts_the_route_and_forgets_its_signatures() {
     let refusal = api_error(409, "TAKE_EXPIRED");
@@ -473,7 +466,6 @@ async fn a_refused_commit_aborts_the_route_and_forgets_its_signatures() {
     assert!(!take::saved(&mocked.session, FILL.parse().unwrap()).await.unwrap(), "forgotten");
 }
 
-/// "an uncertain commit keeps its signatures and resumes without another wallet request".
 #[tokio::test]
 async fn an_uncertain_commit_keeps_its_signatures_and_resumes_without_asking_again() {
     let lost = api_error(500, "INTERNAL_ERROR");
@@ -490,7 +482,6 @@ async fn an_uncertain_commit_keeps_its_signatures_and_resumes_without_asking_aga
     assert_eq!(state.commits[0], state.commits[1]);
 }
 
-/// `route-grouped.test.ts` "a committed route still open when the wait ends is pending".
 #[tokio::test]
 async fn a_committed_route_still_open_is_pending_with_both_transfers() {
     let mocked = Mocked::with(|state| held(state, "committed")).await;
@@ -501,7 +492,6 @@ async fn a_committed_route_still_open_is_pending_with_both_transfers() {
     assert_eq!(mocked.signed(), 0, "a held route is followed, never signed again");
 }
 
-/// "resuming an aborted grouped route stops before any reservation or signature".
 #[tokio::test]
 async fn an_aborted_grouped_route_stops_before_any_signature() {
     let mocked = Mocked::with(|state| held(state, "aborted")).await;
@@ -513,8 +503,6 @@ async fn an_aborted_grouped_route_stops_before_any_signature() {
     assert!(mocked.harness.requests("POST", &prepare).await.is_empty());
 }
 
-/// "what a closed route leaves continues through a successor of its second transfer, never the
-/// second itself": `renew:<second>`, for its share of `then.min_out`.
 #[tokio::test]
 async fn what_a_closed_route_leaves_continues_from_the_escrow_for_its_share() {
     let mocked = Mocked::with(|state| {
@@ -540,8 +528,6 @@ async fn what_a_closed_route_leaves_continues_from_the_escrow_for_its_share() {
     assert_eq!(mocked.state.lock().unwrap().continuations.len(), 1);
 }
 
-/// `route.test.ts` "with keepFloor, a continuation of less than planned still asks the whole
-/// floor; without, its share".
 #[tokio::test]
 async fn with_keep_floor_a_continuation_asks_the_whole_floor() {
     let mocked = Mocked::with(|state| {
@@ -555,7 +541,6 @@ async fn with_keep_floor_a_continuation_asks_the_whole_floor() {
     assert_eq!(continuation["min_out"], "1900000");
 }
 
-/// "what is left under a hundredth of the second take waits on the venue between".
 #[tokio::test]
 async fn what_is_left_under_a_hundredth_waits_on_via() {
     let mocked = Mocked::with(|state| {
@@ -570,7 +555,6 @@ async fn what_is_left_under_a_hundredth_waits_on_via() {
     assert!(mocked.state.lock().unwrap().continuations.is_empty());
 }
 
-/// "what LaMarge leaves to continue with never goes past what the first take delivered".
 #[tokio::test]
 async fn what_is_left_never_goes_past_the_delivery() {
     let mocked = Mocked::with(|state| {
@@ -584,8 +568,6 @@ async fn what_is_left_never_goes_past_the_delivery() {
     assert!(mocked.state.lock().unwrap().continuations.is_empty());
 }
 
-/// `route.test.ts` "a continuation cancelled before it was paid is followed, from the history,
-/// by one successor with what is left now".
 #[tokio::test]
 async fn a_cancelled_continuation_is_followed_by_one_successor() {
     let mocked = Mocked::with(|state| {
@@ -608,8 +590,6 @@ async fn a_cancelled_continuation_is_followed_by_one_successor() {
     assert_eq!(successor["client_transfer_id"], format!("renew:{CONTINUATION}"));
 }
 
-/// `route-grouped.test.ts` "without grouped, a route is signed leg by leg": every post of the
-/// first transfer names the route's end; delivered into the venue, the continuation pays from it.
 #[tokio::test]
 async fn without_grouped_a_route_runs_leg_by_leg() {
     let mocked = Mocked::with(|state| {
@@ -633,8 +613,6 @@ async fn without_grouped_a_route_runs_leg_by_leg() {
     assert!(continuation.get("funding").is_none(), "delivered into the venue: paid from it");
 }
 
-/// `route-grouped.test.ts` "an unavailable grouped ... route never ... starts a sequential
-/// transfer; the caller can explicitly retry it leg by leg".
 #[tokio::test]
 async fn a_route_asked_grouped_that_lamarge_cannot_group_is_never_run_leg_by_leg() {
     let mocked = Mocked::with(|state| {
@@ -703,8 +681,6 @@ fn through_gmx(owner: Address) -> RouteRequest {
     .arrival_timeout(Duration::ZERO)
 }
 
-/// Leg by leg through GMX, the second take pays by its payer's own `transferOut`: a route
-/// without a sender is refused before the first take is paid, never once it delivered there.
 #[tokio::test]
 async fn a_route_through_gmx_without_a_sender_is_refused_before_any_request() {
     let mocked = Mocked::new().await;
@@ -713,7 +689,6 @@ async fn a_route_through_gmx_without_a_sender_is_refused_before_any_request() {
     assert!(mocked.harness.received_only_auth().await);
 }
 
-/// A route through GMX asked to be signed at once withdraws nothing there: no sender needed.
 #[tokio::test]
 async fn a_grouped_route_through_gmx_needs_no_sender() {
     let mocked = Mocked::new().await;
@@ -722,8 +697,6 @@ async fn a_grouped_route_through_gmx_needs_no_sender() {
     assert!(!matches!(error, Error::TransactionSenderRequired), "{error:?}");
 }
 
-/// Leg by leg through GMX, the second transfer runs with the route's sender, which pays its
-/// `transferOut`.
 #[tokio::test]
 async fn a_route_through_gmx_continues_with_its_sender() {
     let mocked = Mocked::with(|state| {
@@ -799,8 +772,6 @@ fn merge_into(target: &mut Value, patch: &Value) {
     }
 }
 
-/// `route.test.ts` "through GMX, a continuation dismissed while it paid from a recorded
-/// transferOut is succeeded on its terms, from the wallet, never from the GMX Account".
 #[tokio::test]
 async fn a_dismissed_continuation_paying_from_a_transfer_out_is_succeeded_on_its_terms() {
     let mocked = dismissed_through_gmx(None).await;

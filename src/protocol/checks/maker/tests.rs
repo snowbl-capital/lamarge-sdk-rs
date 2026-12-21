@@ -40,10 +40,6 @@ fn fund_domain(prepared: &mut Value) -> &mut Value {
 /// Development's escrow on HyperEVM.
 const DEV_HL: &str = "0x948e65c40442d935d4ee990bdbd01bdd825c4873";
 
-/// `intents.test.ts` "financial provisioning permits only the requested authority, domain,
-/// capital and request id"; `maker.test.ts` "malicious operator authority is rejected before
-/// the first master signature", "funding against an unpinned escrow never reaches the
-/// financial key".
 #[test]
 fn a_funding_binds_only_the_requested_authority_domain_capital_and_request() {
     let verified = check(&fixtures::maker_preparation()).unwrap();
@@ -125,8 +121,6 @@ fn a_funding_binds_only_the_requested_authority_domain_capital_and_request() {
     assert_eq!(error.unwrap_err().detail, details::FUND_OPERATOR);
 }
 
-/// `intents.test.ts` "a deposit takes the available balance first and only the rest from its
-/// source".
 #[test]
 fn a_deposit_takes_the_available_balance_first() {
     let idle = |patch: &Value, deposit: &str| {
@@ -382,7 +376,6 @@ fn signed_quote(item: &Value, requested: &[QuoteTerms]) -> Result<Verified, Veri
     )
 }
 
-/// `protocol.ts` `checkSignedQuote`: the entire set, in order, each quote as asked.
 #[test]
 fn a_quote_set_is_exactly_the_asked_quotes_in_order() {
     assert!(signed_quote(&quote_item(), &quote_terms()).is_ok());

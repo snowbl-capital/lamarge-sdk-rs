@@ -15,7 +15,7 @@ pub const USDC_ASSET: u8 = 3;
 pub const COLLATERAL_ROUTE: u8 = 0;
 
 /// An internal transfer between Lighter accounts, as its owner message names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Transfer {
     /// The API key's nonce.
     pub(crate) nonce: u64,

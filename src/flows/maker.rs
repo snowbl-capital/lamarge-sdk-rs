@@ -30,10 +30,9 @@ use crate::{
 /// The most orders one close signs.
 const CLOSE_CHUNK: usize = 50;
 
-/// Capital to add to a delegated quote identity's pool on an escrow venue.
+/// Capital to add to a delegated quote identity's pool.
 ///
-/// Persist the whole request (it is serializable) before the first call, then run that same
-/// request again to resume the same preparation.
+/// Persist the request before the first call and run it again to resume the same preparation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapitalRequest {
     id: ClientId,
@@ -43,16 +42,15 @@ pub struct CapitalRequest {
 }
 
 impl CapitalRequest {
-    /// Capital named `id`: `amount` (in `venue` base units, see [`Amount::parse_venue`]) added
-    /// to the pool on `venue`; what the pool's available balance does not cover comes from
-    /// `funding`.
+    /// Capital named `id`: `amount` (`venue` base units) added to the pool; what its available
+    /// balance lacks comes from `funding`.
     pub fn new(id: ClientId, venue: VenueId, amount: Amount, funding: Funding) -> Self {
         Self { id, venue, amount, funding }
     }
 }
 
-/// The financial key's maker operations: capital in and out of pools quoted by delegated
-/// identities. Get one with [`Session::maker`]; quoting belongs to a [`Quoter`](crate::Quoter).
+/// The financial key's maker operations: capital in and out of pools. Quoting belongs to a
+/// [`Quoter`](crate::Quoter).
 #[derive(Debug, Clone, Copy)]
 pub struct Maker<'a> {
     session: &'a Session,
@@ -60,15 +58,15 @@ pub struct Maker<'a> {
 }
 
 impl Session {
-    /// The maker operations of this session, funding pools that `operator` operates.
-    /// `operator` comes from reviewed deployment configuration, never from the API.
+    /// Maker operations funding pools `operator` operates. `operator` comes from reviewed
+    /// configuration, never from the API.
     pub fn maker(&self, operator: Address) -> Maker<'_> {
         Maker { session: self, operator }
     }
 }
 
 /// `POST /v1/maker/{venue}/prepare` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct MakerInput {
     pub(crate) client_request_id: ClientId,
     pub(crate) quote_identity_id: QuoteIdentityId,
@@ -94,34 +92,28 @@ struct ClosedOrders {
 }
 
 impl Maker<'_> {
-    /// Adds capital to `identity`'s pool on the request's venue, creating the pool on its first
-    /// funding, and returns the order. Running the same request again submits the saved
-    /// signatures again for the same preparation; a preparation already accepted returns its
-    /// order without signing.
+    /// Adds capital to `identity`'s pool, creating it on first funding, and returns the order.
+    /// Running the same request again resubmits the saved signatures; an accepted preparation
+    /// returns its order without signing.
     ///
-    /// Checked before anything is signed:
-    /// - a `FundOffer` by the session's address of exactly the capital asked, to this
-    ///   environment's escrow, with `identity`'s quote signer and the maker's operator;
-    /// - a deposit of only what the pool's available balance does not cover, from the asked
-    ///   source; for venue funding, one margin move of that deposit to the session's address;
-    /// - no quote set: delegated identities only. Quotes signed before the funding stop at its
-    ///   sequence floor, so the quoter publishes its lines again once the order is live
-    ///   ([`wait_for_funding`](Self::wait_for_funding)).
+    /// Checked before signing: a `FundOffer` by the session's address of exactly the capital asked,
+    /// to this environment's escrow, with `identity`'s quote signer and the operator; a deposit of
+    /// only what the pool lacks, from the asked source; no quote set. The quoter must publish its
+    /// lines again once the order is live.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`] for a zero amount; `Verification(Unsupported)` for a venue
-    ///   settled inside itself, venue funding on GMX or an unknown funding; both before any
-    ///   request.
-    /// - `Verification(Changed)` when the account linked on the venue is not the session's
-    ///   address, or the pool's capital or quotes moved since it was read: review and run again.
-    /// - [`Error::FundingFailed`] when the preparation of this id ended unsigned or failed: use
-    ///   a new id.
+    ///   settled inside itself, GMX venue funding or an unknown funding; both before any request.
+    /// - `Verification(Changed)` when the linked account is not the session's address, or the pool
+    ///   moved since it was read: review and run again.
+    /// - [`Error::FundingFailed`] when this id's preparation ended unsigned or failed: use a new
+    ///   id.
     ///
     /// # Cancellation
     ///
-    /// Dropping the future is safe: an unsigned preparation expires within the hour, a saved
-    /// signature is submitted by the next run of the same request.
+    /// Safe: an unsigned preparation expires within the hour; a saved signature is submitted by the
+    /// next run.
     ///
     /// # Examples
     ///
@@ -174,8 +166,7 @@ impl Maker<'_> {
         }
         let session = self.session;
         let journal = session.journal();
-        // The whole addition runs alone per request id across the journal's sessions, so a
-        // second run reads the preparation only once the first has submitted it.
+        // One run per request id across the journal's sessions.
         let turn = session.record_key(&format!("maker-request:{}", request.id));
         let _turn = journal.lock(&turn).await;
         let (balances, orders) = futures_util::future::try_join(
@@ -230,7 +221,6 @@ impl Maker<'_> {
         Ok(accepted.order)
     }
 
-    /// Checks `prepared` against the request at the current time and signs each of its items.
     async fn sign(
         &self,
         request: &CapitalRequest,
@@ -276,15 +266,13 @@ impl Maker<'_> {
         self.session.transport().send(call, self.session.auth()).await
     }
 
-    /// Waits for the funding [`add_capital`](Self::add_capital) submitted, then for the order
-    /// to be `live`. The preparation, not the order, says whether the funding landed: a failed
-    /// top-up returns the order to its prior state.
+    /// Waits for the funding [`add_capital`](Self::add_capital) submitted, then for the order to be
+    /// `live`. The preparation says whether the funding landed.
     ///
     /// # Errors
     ///
-    /// [`Error::FundingFailed`] when the preparation is cancelled or fails,
-    /// [`Error::OrderFailed`] when the order fails, [`Error::Timeout`] after `timeout` (the
-    /// funding goes on: wait again or run `add_capital` again with the same id).
+    /// [`Error::FundingFailed`] when the preparation is cancelled or fails, [`Error::OrderFailed`]
+    /// when the order fails, [`Error::Timeout`] after `timeout` (the funding goes on: wait again).
     pub async fn wait_for_funding(&self, order: &Order, timeout: Duration) -> Result<Order> {
         let deadline = Instant::now() + timeout;
         if let Some(id) = order.preparation_id {
@@ -338,26 +326,23 @@ impl Maker<'_> {
         poll_until(deadline, POLL, reached).await?.ok_or(Error::Timeout("order"))
     }
 
-    /// Closes `ids` into their owners' venue margin, 50 orders per `CloseOrders` signature,
-    /// and returns the orders each close moved to `closing` (orders already closing are
-    /// skipped). Each close is checked before it is signed: one `CloseOrders` in this
+    /// Closes `ids` into their owners' venue margin, 50 orders per `CloseOrders` signature, and
+    /// returns the orders moved to `closing`. Each close is checked: one `CloseOrders` in this
     /// environment's HyperEVM escrow domain, by and for the session's address, of distinct orders
-    /// among those asked, within the hour.
+    /// asked, within the hour.
     ///
-    /// Closes are not journalled: after an error, run it again with the remaining ids.
+    /// Not journalled: after an error, run it again with the remaining ids.
     ///
     /// # Cancellation
     ///
-    /// Dropping the future is safe: an unsigned close expires; a submitted one shows its orders
-    /// `closing`.
+    /// Safe: an unsigned close expires; a submitted one shows its orders `closing`.
     pub async fn close_orders(&self, ids: &[OrderId]) -> Result<Vec<Order>> {
         let span = tracing::info_span!("lamarge.close_orders", orders = ids.len());
         self.close(ids).instrument(span).await
     }
 
     async fn close(&self, ids: &[OrderId]) -> Result<Vec<Order>> {
-        // Not journalled: the server prepares no close for orders already closing, and accepting
-        // one only marks its orders closing, so a close signed again releases nothing twice.
+        // A close signed again releases nothing twice.
         let session = self.session;
         let transport = session.transport();
         let mut closed = Vec::new();

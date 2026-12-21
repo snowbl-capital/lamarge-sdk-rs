@@ -18,8 +18,7 @@ use crate::{
 pub enum MoveRecipient {
     /// An address: a venue account's owner, or a wallet.
     Address(Address),
-    /// A Lighter account and the owner Lighter's public API must report for it, read before
-    /// anything is signed or sent to it.
+    /// A Lighter account and its expected owner, checked on Lighter before signing or sending.
     LighterAccount {
         /// The account index.
         index: u64,
@@ -38,8 +37,7 @@ impl MoveRecipient {
     }
 }
 
-/// What [`Moves::quote`] plans: `amount_in` from `from` to `to`, at least `min_out` over all
-/// parts. Reserves nothing.
+/// What [`Moves::quote`] plans; reserves nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveQuery {
     from: MoveEndpoint,
@@ -54,8 +52,7 @@ pub struct MoveQuery {
 }
 
 impl MoveQuery {
-    /// Plans `amount_in` (in `from`'s token base units) for at least `min_out` (in `to`'s) to
-    /// `recipient`.
+    /// `amount_in` (`from` base units) for at least `min_out` (`to` base units) to `recipient`.
     pub fn new(
         from: MoveEndpoint,
         to: MoveEndpoint,
@@ -90,20 +87,17 @@ impl MoveQuery {
         self
     }
 
-    /// How the plan ranks LaMarge's makers and bridges: [`MoveMode::Fast`] unless set, the mode
-    /// [`Session::move_funds`](crate::Session::move_funds) plans with by default, so a preview
-    /// shows the plan a run executes.
+    /// [`MoveMode::Fast`] unless set.
     #[must_use]
     pub fn mode(mut self, mode: MoveMode) -> Self {
         self.mode = mode;
         self
     }
 
-    /// Narrows the bridge providers the plan may take to `providers`, among those this crate
-    /// carries out ([`BridgeProvider::Relay`], [`BridgeProvider::CctpFast`],
-    /// [`BridgeProvider::CctpStandard`]), every one unless set. None leaves LaMarge's makers
-    /// alone: the rest is unallocated, [`BridgeUnavailable::Unsupported`]. The venue origins,
-    /// Aster and Lighter, extend Relay and are named only with it.
+    /// Narrows the bridge providers the plan may take ([`BridgeProvider::Relay`],
+    /// [`BridgeProvider::CctpFast`], [`BridgeProvider::CctpStandard`]); every one unless set. An
+    /// empty list leaves LaMarge's makers alone, the rest unallocated as
+    /// [`BridgeUnavailable::Unsupported`]. Aster and Lighter origins need Relay.
     ///
     /// [`BridgeUnavailable::Unsupported`]: crate::model::BridgeUnavailable::Unsupported
     #[must_use]
@@ -113,9 +107,7 @@ impl MoveQuery {
     }
 }
 
-/// `POST /v1/moves`: a move's terms, the one id every part attaches to.
-///
-/// Persist it before the first call: the same `client_move_id` and terms return the move.
+/// `POST /v1/moves`. Persist it before the first call: idempotent by `client_move_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveRequest {
     pub(crate) client_move_id: ClientId,
@@ -130,8 +122,8 @@ pub struct MoveRequest {
 }
 
 impl MoveRequest {
-    /// A move named `id` of `amount_in` (in `from`'s token base units) from `payer`, delivering
-    /// at least `min_out` (in `to`'s) to `recipient` over all its parts.
+    /// A move named `id` of `amount_in` (`from` base units) from `payer`, delivering at least
+    /// `min_out` (`to` base units) over all parts.
     pub fn new(
         id: ClientId,
         from: MoveEndpoint,
@@ -169,16 +161,12 @@ struct CloseBody<'a> {
 }
 
 impl Moves<'_> {
-    /// What LaMarge's makers fill now and what a bridge would carry of the rest, at the floor
-    /// rate `min_out / amount_in`, against one bridge of the whole amount: under the query's
-    /// mode, the plan that delivers the most, through the bridge providers and from the venue
-    /// origins this crate carries out only, as [`MoveQuery::providers`] narrows them. Reserves
-    /// nothing.
+    /// The plan delivering the most under the query's mode. Reserves nothing.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) before any request when the
-    /// query names a provider this crate does not carry out.
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) before any request for an
+    /// unsupported provider.
     pub async fn quote(&self, query: &MoveQuery) -> Result<MoveQuote> {
         let narrowed = query.providers.as_deref().map(BridgeProvider::narrowing).transpose()?;
         let mut call = Call::new(&ops::QUOTE_MOVE);
@@ -186,25 +174,19 @@ impl Moves<'_> {
             ("from", "from_chain_id", "from_token", &query.from),
             ("to", "to_chain_id", "to_token", &query.to),
         ] {
-            call = call.query(venue, &endpoint.venue);
-            if let Some(id) = endpoint.chain_id {
-                call = call.query(chain, id);
-            }
-            if let Some(address) = endpoint.token {
-                call = call.query(token, format_args!("{address:#x}"));
-            }
+            call = call
+                .query(venue, &endpoint.venue)
+                .query_opt(chain, endpoint.chain_id)
+                .query_opt(token, endpoint.token.map(|address| format!("{address:#x}")));
         }
         call = call
             .query("amount_in", query.amount_in)
             .query("min_out", query.min_out)
             .query("recipient", query.recipient.wire());
-        if let Some(payer) = query.payer {
-            call = call.query("payer", format_args!("{payer:#x}"));
-        }
-        if let Some(bps) = query.max_fee_bps {
-            call = call.query("max_fee_bps", bps.get());
-        }
-        call = call.query("mode", &query.mode);
+        call = call
+            .query_opt("payer", query.payer.map(|payer| format!("{payer:#x}")))
+            .query_opt("max_fee_bps", query.max_fee_bps.map(Bps::get))
+            .query("mode", &query.mode);
         call = call.query("providers", BridgeProvider::query(narrowed.as_deref()));
         self.inner.send(call, self.auth).await
     }
@@ -219,8 +201,8 @@ impl Moves<'_> {
         self.inner.send(Call::new(&ops::GET_MOVE).segment(id), self.auth).await
     }
 
-    /// Declares that no part will be added, with what no part carries (in the origin token's
-    /// base units) and why. Idempotent with the same terms; refused while a bridge is prepared.
+    /// Declares that no part will be added, with what none carries (origin base units) and why.
+    /// Refused while a bridge is prepared.
     pub async fn close(
         &self,
         id: MoveId,

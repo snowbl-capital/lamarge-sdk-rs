@@ -35,8 +35,6 @@ fn an_escrow_take_signs_its_one_payment_rebuilt_from_the_pins() {
     assert_eq!(verified.not_after(), Some(NOW + 44));
 }
 
-/// `intents.test.ts` "take validates total spend, slippage, one payment per fill, deadlines and
-/// destination".
 #[test]
 fn a_take_binds_spend_slippage_payments_deadlines_and_destination() {
     let intent = fixtures::escrow_intent();
@@ -101,8 +99,6 @@ fn a_take_binds_spend_slippage_payments_deadlines_and_destination() {
     assert_eq!(refused(&later, &intent).detail, details::FILLS_T2);
 }
 
-/// `intents.test.ts` "one take signature binds both amounts, destination, quote and payment of
-/// every fill before signing".
 #[test]
 fn one_signature_binds_every_payment_term() {
     let intent = fixtures::escrow_intent();
@@ -146,8 +142,6 @@ fn one_signature_binds_every_payment_term() {
     assert_eq!(refused(&polymarket, &from_polymarket).detail, details::PAYMENTS_DEX);
 }
 
-/// `intents.test.ts` "a take pays and is delivered in one environment's escrows": here only
-/// the client's own environment's.
 #[test]
 fn a_take_pays_and_is_delivered_in_the_environments_escrows() {
     let development =
@@ -173,7 +167,6 @@ fn a_take_pays_and_is_delivered_in_the_environments_escrows() {
     assert_eq!(dev(&mixed).unwrap_err().detail, details::PAYMENTS_RECEIVE);
 }
 
-/// `intents.test.ts` "take signing respects the caller's limit on parts".
 #[test]
 fn a_take_respects_the_callers_limit_on_parts() {
     let first = fixtures::fill("hyperliquid", "polymarket", "2000000", "2000000");
@@ -212,7 +205,6 @@ fn a_take_respects_the_callers_limit_on_parts() {
     assert_eq!(refused(&same_swap, &two).detail, details::FILLS_SWAP_ID);
 }
 
-/// `intents.test.ts` "a take deposits only its payer's shortfall with a reusable allowance".
 #[test]
 fn a_take_deposits_only_its_payers_shortfall_and_signs_no_permit() {
     let intent = fixtures::escrow_intent();
@@ -229,8 +221,6 @@ fn a_take_deposits_only_its_payers_shortfall_and_signs_no_permit() {
     assert_eq!(refused(&with_permit, &intent).detail, details::TO_SIGN_KIND);
 }
 
-/// `intents.test.ts` "a take's fee rides on its payment, as its swap id carries it, within the
-/// taker's consent".
 #[test]
 fn a_takes_fee_rides_on_its_payment_within_consent() {
     let swap = format!("0xde65f326692b00000000000000000bb8{}", "cc".repeat(16));
@@ -253,8 +243,6 @@ fn a_takes_fee_rides_on_its_payment_within_consent() {
     assert_eq!(refused(&charged("0"), &consent(Some(30))).detail, details::FILLS_TAKER_FEE);
 }
 
-/// `intents.test.ts` "a wallet take pays the address it names, in the wallet token, under a
-/// wallet swap id".
 #[test]
 fn a_wallet_take_pays_the_address_it_names() {
     let intent = fixtures::wallet_intent();
@@ -322,10 +310,7 @@ fn a_wallet_take_pays_the_address_it_names() {
     }
 }
 
-/// `intents.test.ts` "a wallet take's least received is the escrow's floor on all it
-/// delivers, a venue take's none": two fills of 1.000001 delivered in one transfer give
-/// ⌈2 000 002 × 0.9995⌉, not each fill's floor added up. Required-nullable: no tolerance for
-/// an answer without it.
+/// Two fills of 1.000001 give ⌈2 000 002 × 0.9995⌉, not the sum of each fill's floor.
 #[test]
 fn a_wallet_takes_least_received_is_the_escrows_floor_on_all_it_delivers() {
     let usdc = deployments::chain(&VenueId::Polymarket).unwrap().wallet_token.unwrap();
@@ -415,8 +400,6 @@ fn amounts_near_the_largest_integer_refuse_rather_than_wrap() {
     assert!(check(&prepared, &intent).is_ok());
 }
 
-/// `take.ts:103-106`: whenever a take delivers into Lighter, whatever pays it, Lighter itself
-/// must say the delivering account is the recipient's.
 #[test]
 fn a_take_into_lighter_needs_lighters_word_on_the_account() {
     let owners = fixtures::lighter_owners();
@@ -474,7 +457,6 @@ fn a_take_into_lighter_needs_lighters_word_on_the_account() {
     }
 }
 
-/// `aster.test.ts` "a take into Aster names its own escrow".
 #[test]
 fn a_take_into_aster_names_its_own_domain_and_the_takers_account() {
     let mut fill = fixtures::fill("hyperliquid", "aster", "1000000", "1000000000000000000");
@@ -502,8 +484,6 @@ fn a_take_into_aster_names_its_own_domain_and_the_takers_account() {
     }
 }
 
-/// `aster.test.ts` "a take paid from Aster signs one transfer of its amount to the maker, under
-/// its fill id, its nonce about a minute ahead".
 #[test]
 fn a_take_paid_from_aster_signs_one_transfer_of_its_fill() {
     let intent = fixtures::aster_intent();
@@ -588,7 +568,6 @@ fn a_take_paid_from_aster_signs_one_transfer_of_its_fill() {
     assert!(late(60).is_err());
 }
 
-/// `aster.test.ts` "an Aster transfer never pays a take from another venue".
 #[test]
 fn an_aster_transfer_never_pays_a_take_from_another_venue() {
     let item = fixtures::aster_take()["to_sign"][0].clone();
@@ -596,8 +575,6 @@ fn an_aster_transfer_never_pays_a_take_from_another_venue() {
     assert_eq!(refused(&prepared, &fixtures::escrow_intent()).detail, details::TO_SIGN_KIND);
 }
 
-/// `take.test.ts` "a take paid from Lighter checks its one transfer against the reserved fill"
-/// and "… signs the transfer message its terms build, once Lighter confirms both accounts".
 #[test]
 fn a_take_paid_from_lighter_signs_the_message_its_checked_terms_build() {
     let owners = fixtures::lighter_owners();
@@ -676,8 +653,6 @@ fn a_take_paid_from_lighter_signs_the_message_its_checked_terms_build() {
     assert_eq!(check(&huge, &rich, &owners).unwrap_err().detail, details::LIGHTER_TRANSFER);
 }
 
-/// `take.test.ts` "a take paid from Lighter to a wallet is checked against the address and the
-/// kind it asked".
 #[test]
 fn a_take_paid_from_lighter_to_a_wallet_binds_the_address_and_kind() {
     let delivered = edited(fixtures::lighter_take(), |p| {

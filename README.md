@@ -1,12 +1,8 @@
 # lamarge
 
-Rust client for the [LaMarge API](https://docs.lamarge.trade): market data, the event feed, sign-in, venue setup, takes, transfers, withdrawals, external bridges of a move and passive market making on escrow venues.
+Rust client for the [LaMarge API](https://docs.lamarge.trade): market data, the event feed, takes, transfers, withdrawals, moves, and market making on escrow venues, Lighter and Aster.
 
-Before a signer sees anything, the crate:
-
-- checks every item to sign against your request and the deployment values this release pins;
-- saves the signatures of takes, transfers, withdrawals, maker capital and wallet permits in your `store::Journal` before submitting them, and reuses them when the same request runs again; venue setup steps (setup permits included), closes and quote publications are not journalled and may sign again after an interruption;
-- keeps your client IDs stable across retries.
+The crate checks every item against your request and the deployment values it pins before a signer sees it, and journals financial signatures in your `store::Journal` so the same request resumes without signing twice.
 
 ## Install
 
@@ -16,7 +12,7 @@ cargo add tokio --features macros,rt-multi-thread
 cargo add alloy-signer-local
 ```
 
-The crate runs on Tokio. Any `alloy_signer::Signer` signs: a local key, a KMS key or a Ledger. TLS is rustls with the platform verifier: slim and distroless images need system CA roots (`ca-certificates`). HTTP requests honour `HTTPS_PROXY`; the event feed's WebSocket connects directly and, without a direct route, falls back to HTTP replay. Lighter's public API is read directly to check account owners; `ClientBuilder::lighter_reads` sends those reads through your own client, from your address and within your rate budget. Amounts are base units of each venue's token (`types::Amount::parse_venue`).
+Tokio runtime; any `alloy_signer::Signer` signs. TLS uses the platform's CA roots (install `ca-certificates` in slim images). Amounts are base units of each venue's token (`types::Amount::parse_venue`).
 
 ## Examples
 
@@ -41,7 +37,7 @@ async fn main() -> lamarge::Result<()> {
 
 ### Take
 
-From Hyperliquid margin into the session's Polymarket account, priced from the book with 10 bps slippage. The whole request resumes the take: it is saved before the first call and reused on every run.
+Hyperliquid margin into Polymarket at 10 bps slippage. Saving the request first makes a rerun resume the take.
 
 ```rust,no_run
 use alloy_signer_local::PrivateKeySigner;
@@ -103,18 +99,18 @@ Runnable programs in [`examples/`](https://github.com/snowbl-capital/lamarge-sdk
 | `aws-lc-rs` | yes | rustls with the aws-lc-rs provider (needs cmake on some platforms) |
 | `ring` | no | rustls with the ring provider |
 
-One provider is required; with both, aws-lc-rs is used. The crate never installs a process-wide rustls provider.
+One is required; with both, aws-lc-rs is used.
 
 ## MSRV
 
-Rust 1.94.1. It is raised only in a minor release, noted in the [changelog](https://github.com/snowbl-capital/lamarge-sdk-rs/blob/main/CHANGELOG.md).
+Rust 1.94.1, raised only in a minor release ([changelog](https://github.com/snowbl-capital/lamarge-sdk-rs/blob/main/CHANGELOG.md)).
 
 ## Documentation
 
 - API: [docs.rs/lamarge](https://docs.rs/lamarge)
 - Guide: [docs.lamarge.trade/rust-sdk](https://docs.lamarge.trade/rust-sdk)
 
-The crate is developed in LaMarge's repository, next to the server and the API contract. [snowbl-capital/lamarge-sdk-rs](https://github.com/snowbl-capital/lamarge-sdk-rs) mirrors each release; issues are welcome there. The TypeScript client is [`@lamarge/sdk`](https://www.npmjs.com/package/@lamarge/sdk) ([snowbl-capital/lamarge-sdk-ts](https://github.com/snowbl-capital/lamarge-sdk-ts)).
+Issues: [snowbl-capital/lamarge-sdk-rs](https://github.com/snowbl-capital/lamarge-sdk-rs), which mirrors each release. TypeScript: [`@lamarge/sdk`](https://www.npmjs.com/package/@lamarge/sdk).
 
 ## Licence
 

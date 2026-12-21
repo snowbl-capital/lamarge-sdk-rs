@@ -1,6 +1,5 @@
-//! Bridges of a move: the order checked against the caller's own terms, then the `HyperCore`
-//! payloads signed or the wallet transactions returned. The crate sends no transaction and runs
-//! no move: the caller keeps the move's budget (see [`Session::sign_bridge`]).
+//! Bridges of a move: the order checked against the caller's terms, then `HyperCore` payloads
+//! signed or wallet transactions returned. The caller runs the move and keeps its budget.
 
 use alloy_primitives::{Address, Bytes};
 use serde::{Deserialize, Serialize};
@@ -16,13 +15,13 @@ use crate::{
         cctp,
         checks::details::{self, changed, differs, unsupported},
         relay::{self, Checked, Expectation, Recipient, Transactions},
+        signing::Verified,
     },
     transport::{Call, ops},
     types::{Amount, SignatureBytes},
 };
 
-/// What a bridge must do, from the caller's own records, never from the API: its order must
-/// match exactly.
+/// What a bridge must do, from the caller's records, never from the API.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeTerms {
     pub(super) from: MoveEndpoint,
@@ -39,10 +38,8 @@ pub struct BridgeTerms {
 }
 
 impl BridgeTerms {
-    /// A bridge of `amount_in` (origin base units) for the move `request`, as the caller
-    /// created it: its floor is its share of the move's `min_out`, rounded up; a Polymarket, GMX
-    /// or Aster account receives the whole output, at least the floor and the venue's minimum
-    /// (Polymarket: 5 pUSD). `recipient` is the move's.
+    /// A bridge of `amount_in` (origin base units) for the move `request`. Its floor is its share
+    /// of `min_out`, rounded up; an account destination receives the whole output.
     pub fn for_move(
         request: &MoveRequest,
         recipient: MoveRecipient,
@@ -51,9 +48,8 @@ impl BridgeTerms {
         Self::for_move_after_fee(request, recipient, amount_in, Amount::ZERO)
     }
 
-    /// [`Self::for_move`] of a bridge from the payer's wallet that a venue's withdrawal filled
-    /// at `origin_fee` on top of `amount_in` (Aster's fee), in the origin token's base units: the
-    /// floor is the share of both, what the part took from the origin.
+    /// [`Self::for_move`] from a payer's wallet a venue withdrawal filled, `origin_fee` on top of
+    /// `amount_in`; the floor is the share of both.
     pub fn for_move_after_fee(
         request: &MoveRequest,
         recipient: MoveRecipient,
@@ -85,7 +81,7 @@ impl BridgeTerms {
         })
     }
 
-    /// From the payer's Lighter account `index`, which the caller checked on Lighter is its own.
+    /// From the payer's Lighter account `index`, checked on Lighter as its own.
     #[must_use]
     pub fn lighter_account(mut self, index: u64) -> Self {
         self.payer_account = Some(index);
@@ -114,6 +110,31 @@ impl BridgeTerms {
             payer_account: self.payer_account,
         }
     }
+
+    /// A Lighter recipient is still owned by the address the move names.
+    pub(super) async fn check_owner(&self, session: &Session) -> Result<()> {
+        if let MoveRecipient::LighterAccount { index, owner } = self.recipient
+            && lighter_owner(session.transport(), index).await? != Some(owner)
+        {
+            return Err(changed(details::DESTINATION_OWNER).into());
+        }
+        Ok(())
+    }
+
+    /// A `HyperCore`-origin bridge's nonce mapping and `SendAsset`, its nonce checked at the
+    /// client's clock.
+    pub(super) fn hypercore_payloads(
+        &self,
+        session: &Session,
+        bridge: &Bridge,
+        checked: Checked,
+    ) -> Result<[Verified; 2]> {
+        let nonce = bridge.nonce.ok_or(differs(details::NONCE))?.get();
+        let now_ms = session.transport().now().timestamp_millis();
+        let nonce = relay::check_bridge_nonce(nonce, now_ms)?;
+        let expect = self.expectation();
+        Ok(relay::hypercore_payloads(checked, &expect, nonce, bridge.source_dex.as_deref())?)
+    }
 }
 
 /// A transaction to send: `data` to `to`, value zero.
@@ -134,53 +155,38 @@ pub struct WalletDeposit {
     pub chain_id: u64,
     /// The token deposited.
     pub token: Address,
-    /// To send first, for exactly `amount_in`: the allowance toward the provider's pinned contract
-    /// (Relay's depository, CCTP's `TokenMessengerV2`) is below it, or unknown.
+    /// An `approve` of exactly `amount_in` toward the provider's pinned contract, when the
+    /// allowance is short or unknown.
     pub approve: Option<ContractCall>,
     /// The deposit: Relay's, or CCTP's burn.
     pub deposit: ContractCall,
-    /// The payer's funds as the server read them; `None` when it cannot read the origin chain
-    /// (BSC): the balance is then unchecked.
+    /// The payer's funds as the server read them; `None` when it cannot read the chain (BSC).
     pub funding: Option<BridgeFunding>,
 }
 
 #[derive(Serialize)]
-struct SignaturesBody {
-    authorization: SignatureBytes,
-    send_asset: SignatureBytes,
+pub(super) struct SignaturesBody {
+    pub(super) authorization: SignatureBytes,
+    pub(super) send_asset: SignatureBytes,
 }
 
 impl Session {
-    /// Signs a `HyperCore`-origin bridge: checks its order against `terms`, signs Relay's nonce
-    /// mapping and the `SendAsset` to Relay's pinned depository with the session's key (the
-    /// payer), and submits both. Signing again signs the same payloads while the API serves the
-    /// bridge with the same nonce, which makes one send at most: a caller that holds that against
-    /// the API too keeps the nonce with the bridge's id and compares it before signing again, as
-    /// [`move_funds`](Self::move_funds) does in its journal.
+    /// Checks a `HyperCore`-origin bridge's order against `terms`, signs Relay's nonce mapping and
+    /// `SendAsset`, and submits both. The same nonce makes one send at most: keep it with the
+    /// bridge's id and compare before signing again.
     ///
-    /// The crate runs no move: before each bridge, the caller checks that the move's parts not
-    /// final without a debit (bridges not `failed` or `expired`, transfers at their take's
-    /// `amount_in`, withdrawals feeding the bridge) stay within the move's `amount_in`, from its
-    /// own records, and that the part's floor is at least its share of the move's `min_out`.
+    /// Before each bridge, check from your records that the move's parts that may still debit stay
+    /// within its `amount_in`.
     ///
     /// # Errors
     ///
-    /// `Verification(..)` naming the field when the order differs from `terms` or the pins, or
-    /// when a Lighter recipient's owner on Lighter's API is not the one `terms` names; nothing is
-    /// signed.
+    /// `Verification(..)` naming the field when the order differs from `terms` or the pins, or a
+    /// Lighter recipient's owner differs; nothing is signed.
     pub async fn sign_bridge(&self, bridge: &Bridge, terms: &BridgeTerms) -> Result<Bridge> {
         let span = tracing::info_span!("lamarge.bridge", bridge = %bridge.id);
         async {
             let checked = check(self, bridge, terms).await?;
-            let nonce = bridge.nonce.ok_or(differs(details::NONCE))?.get();
-            let now_ms = self.transport().now().timestamp_millis();
-            let nonce = relay::check_bridge_nonce(nonce, now_ms)?;
-            let [authorization, send] = relay::hypercore_payloads(
-                checked,
-                &terms.expectation(),
-                nonce,
-                bridge.source_dex.as_deref(),
-            )?;
+            let [authorization, send] = terms.hypercore_payloads(self, bridge, checked)?;
             let body = SignaturesBody {
                 authorization: self.sign(&authorization).await?,
                 send_asset: self.sign(&send).await?,
@@ -192,23 +198,15 @@ impl Session {
         .await
     }
 
-    /// A wallet-origin bridge's transactions, after its order (Relay's, or CCTP's burn) is
-    /// checked against `terms` and the payer's funds are read
-    /// ([`Bridges::funding`](crate::api::Bridges::funding), for the payer, the origin token and the
-    /// provider's pinned contract): the `approve` only when the allowance is below `amount_in`,
-    /// then the deposit. Where the server has no reader for the
-    /// origin chain (BSC, `chain_unread`), the `approve` always comes and the balance is unchecked;
-    /// any other failure of the read is returned, to retry later. Send them yourself, fencing first with
-    /// [`Bridges::fence`](crate::api::Bridges::fence) and reporting each broadcast hash. The
-    /// caller keeps the move's budget as for [`sign_bridge`](Self::sign_bridge). A CCTP burn is
-    /// handed out only within its signing window; one signed later still lands: report it, as it
-    /// is followed, its fee possibly short of Circle's forwarding (then `stuck`).
+    /// A wallet-origin bridge's checked transactions: an `approve` when the allowance is short
+    /// (always, where the server cannot read the chain), then the deposit. Send them yourself after
+    /// [`Bridges::fence`](crate::api::Bridges::fence), and report each hash. A CCTP burn is handed
+    /// out only within its signing window.
     ///
     /// # Errors
     ///
-    /// As [`sign_bridge`](Self::sign_bridge); `Verification(Unsupported)` for a `HyperCore`
-    /// origin; `Verification(Changed)` while the balance is below `amount_in` (run it again once
-    /// the funds arrived).
+    /// As [`sign_bridge`](Self::sign_bridge); `Verification(Unsupported)` for a `HyperCore` origin;
+    /// `Verification(Changed)` while the balance is below `amount_in`.
     pub async fn bridge_deposit(
         &self,
         bridge: &Bridge,
@@ -251,9 +249,7 @@ impl Session {
     }
 }
 
-/// A CCTP bridge's burn, checked against `terms` and its own id, while its signing window is open:
-/// its fee was read when the bridge was made, and a burn signed later may not cover Circle's
-/// forwarding. Past it, ask for a new bridge.
+/// Only within the signing window: later, the fee may not cover Circle's forwarding.
 fn check_burn(bridge: &Bridge, terms: &BridgeTerms, now: i64) -> Result<Transactions> {
     if i64::try_from(bridge.order.deadline).is_ok_and(|deadline| deadline <= now + 30) {
         return Err(details::stale(details::BRIDGE_DEADLINE).into());
@@ -265,8 +261,6 @@ fn check_burn(bridge: &Bridge, terms: &BridgeTerms, now: i64) -> Result<Transact
     Ok(checked.transactions)
 }
 
-/// Relay's order, checked against `terms` and its own id; a Lighter recipient's owner read on
-/// Lighter's API. Another provider's bridge is never signed here.
 async fn check(session: &Session, bridge: &Bridge, terms: &BridgeTerms) -> Result<Checked> {
     if bridge.provider != BridgeProvider::Relay {
         return Err(unsupported(details::BRIDGE_PROVIDER).into());
@@ -276,11 +270,7 @@ async fn check(session: &Session, bridge: &Bridge, terms: &BridgeTerms) -> Resul
     if checked.id != bridge.order.id {
         return Err(differs(details::ORDER_ID).into());
     }
-    if let MoveRecipient::LighterAccount { index, owner } = terms.recipient
-        && lighter_owner(session.transport(), index).await? != Some(owner)
-    {
-        return Err(changed(details::DESTINATION_OWNER).into());
-    }
+    terms.check_owner(session).await?;
     Ok(checked)
 }
 

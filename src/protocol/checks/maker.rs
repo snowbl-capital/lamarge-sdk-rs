@@ -27,8 +27,7 @@ use crate::{
 
 /// The longest a maker preparation, funding or close may stay signable.
 const MAKER_SECONDS: i64 = 3600;
-/// The highest quote sequence, a quote set's or a funding's floor: JavaScript's largest exact
-/// integer, as the server caps it.
+/// The highest quote sequence: JavaScript's largest exact integer, as the server caps it.
 pub(super) const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 
 /// The caller's capital addition a maker preparation is checked against.
@@ -44,8 +43,7 @@ pub struct CapitalRequest {
     pub funding_source: FundingSource,
 }
 
-/// Who a maker preparation may name: the linked owner, the delegated identity and its quote
-/// signer, the deployment's operator, and the identity's existing pool on the venue, if any.
+/// Who a maker preparation may name.
 #[derive(Debug, Clone, Copy)]
 pub struct MakerAuthority<'a> {
     /// The linked owner, who funds.
@@ -60,11 +58,9 @@ pub struct MakerAuthority<'a> {
     pub existing: Option<&'a Order>,
 }
 
-/// Checks a maker preparation (`POST /v1/maker/prepare`) for a delegated quote identity at `now`
-/// and returns its payloads, in `to_sign` order: the `FundOffer` of all the capital asked, its
-/// deposit only the part the pool's available balance does not cover, from the asked source, and
-/// for venue funding one margin move of that deposit. A delegated identity's quotes are never
-/// re-signed here, so any `quote_set` request is refused.
+/// Checks a maker preparation (`POST /v1/maker/prepare`) at `now` and returns its payloads in
+/// `to_sign` order: the `FundOffer`, depositing only what the pool's available balance does not
+/// cover, and for venue funding one margin move of that deposit. A `quote_set` is refused.
 pub fn check_maker_intent(
     prepared: &MakerPreparation,
     request: &CapitalRequest,
@@ -125,8 +121,7 @@ pub fn check_maker_intent(
         .collect()
 }
 
-/// What the pool had available as last read: an existing pool is the identity's and unchanged
-/// since; a new one has no quotes or capital yet.
+/// What the pool had available as last read; an existing pool must be unchanged since.
 fn check_existing(
     order: &Order,
     request: &CapitalRequest,
@@ -155,14 +150,11 @@ fn check_existing(
     Ok(existing.available_to_quote.get())
 }
 
-/// A capital addition's deposit, and what of it leaves the venue's margin.
 struct Deposit {
     total: U256,
     venue: U256,
 }
 
-/// The capital asked is the idle balance plus the deposit, the deposit is only what the pool's
-/// spare available balance does not cover, and it comes from the asked source alone.
 fn check_deposit(
     prepared: &MakerPreparation,
     request: &CapitalRequest,
@@ -202,8 +194,7 @@ fn check_deposit(
     Ok(Deposit { total, venue })
 }
 
-/// A margin move of the whole venue deposit, rounded up to whole millionths (the wallet keeps
-/// the rest), by the owner to the owner.
+/// A margin move of the whole venue deposit, rounded up to whole millionths.
 fn check_margin_move(
     item: &ToSign,
     venue: &VenueId,
@@ -230,8 +221,6 @@ fn check_margin_move(
     )
 }
 
-/// The owner's funding of `order` with all the capital asked, `deposit`, the identity's quote
-/// signer and the operator, its quote floor above the order's last sequence, within the hour.
 fn check_fund(
     item: &ToSign,
     order: &Order,
@@ -278,10 +267,8 @@ pub struct QuoteTerms {
     pub min_fill: U256,
 }
 
-/// Checks a quote set to sign for `pool` (its id, venue, owner and quote signer): exactly the
-/// `requested` quotes, in order (each position is the index a fill names), at `sequence`,
-/// settling by `expires_at`, in the pool's pinned signing domain; signable before `valid_until`,
-/// its last admission time (Unix seconds).
+/// Checks a quote set for `pool`: exactly the `requested` quotes in order (a position is the index
+/// a fill names), signable before `valid_until` (Unix seconds).
 pub fn check_signed_quote(
     item: &ToSign,
     pool: &Order,
@@ -335,9 +322,7 @@ pub fn check_signed_quote(
     Verified::typed(eip712::typed(set, domain), parsed.digest, pool.quote_signer, not_after)
 }
 
-/// Checks a close (`POST /v1/closes`) of orders among `ids` by `master` at `now`: one
-/// `CloseOrders` in the HyperEVM escrow's domain (LaMarge's operator authorization), by and for
-/// the master, of distinct asked orders, within the hour.
+/// Checks a close (`POST /v1/closes`) of distinct orders among `ids` by `master`, within the hour.
 pub fn check_close_orders(
     items: &[ToSign],
     ids: &[OrderId],

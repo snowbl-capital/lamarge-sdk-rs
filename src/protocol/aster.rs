@@ -1,9 +1,5 @@
-//! Aster requests: query-string fields, transfer amounts and client ids, nonce windows, and
-//! Aster's signing domain.
-//!
-//! Aster signs `Message{msg}` where `msg` is a query string; a transfer between accounts signs
-//! it at chain 1666 (no such chain exists), approvals at BSC's 56, withdrawals at their
-//! destination chain's id.
+//! Aster requests. Aster signs `Message{msg}`, `msg` a query string: a transfer between accounts at
+//! chain 1666 (no such chain exists), approvals at BSC's 56, withdrawals at their destination's id.
 
 use std::{borrow::Cow, ops::RangeInclusive};
 
@@ -62,9 +58,7 @@ pub(crate) const WITHDRAWAL_FIELDS: [(&str, &str); 8] = [
     ("aster chain", "string"),
 ];
 
-/// The domain of a withdrawal to `chain_id`: `Aster`, version 1, at that chain's id, the zero
-/// address as contract. Aster refuses a withdrawal to Ethereum signed at BSC's id as an invalid
-/// signature.
+/// The domain of a withdrawal to `chain_id`. Aster refuses one to Ethereum signed at BSC's id.
 pub(crate) fn withdrawal_domain(chain_id: u64) -> Eip712Domain {
     eip712::domain("Aster", "1", chain_id, Some(Address::ZERO))
 }
@@ -77,9 +71,9 @@ pub(crate) fn parse_withdrawal(raw: &Value) -> Result<Parsed<Withdrawal>, Verifi
     eip712::parse_in(raw, &withdrawal_domain(chain_id))
 }
 
-/// A withdrawal from an Aster account to one of [`WITHDRAW_CHAINS`] (`Action`), as its owner
-/// signs it. An SDK-owned schema: its field names are no Rust identifiers for `sol!`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An Aster withdrawal (`Action`) to one of [`WITHDRAW_CHAINS`]; its field names are not Rust
+/// identifiers, so `sol!` cannot declare it.
+#[derive(Debug)]
 pub(crate) struct Withdrawal {
     /// `type`: `Withdraw`.
     pub(crate) kind: String,
@@ -96,8 +90,7 @@ pub(crate) struct Withdrawal {
 }
 
 impl Withdrawal {
-    /// The payload a signer is given: these values under the domain of their chain, read by
-    /// [`parse_withdrawal`] or built from a known chain.
+    /// The payload a signer is given, under the domain of its chain.
     pub(crate) fn typed_data(&self) -> TypedData {
         eip712::custom_typed(
             withdrawal_domain(withdraw_chain_id(&self.destination_chain).unwrap_or(CHAIN_ID)),
@@ -179,8 +172,8 @@ pub(crate) fn nonce_near_micros(nonce: u64, now: i128, skew: i64) -> bool {
     (i128::from(nonce) - now).abs() <= i128::from(skew) * MICROS
 }
 
-/// The microsecond nonces a take's transfer may carry: far enough ahead for LaMarge to relay it,
-/// and no later than Aster accepts when relayed by `pay_by` (Unix seconds, as `now`).
+/// The microsecond nonces a take's transfer may carry: ahead enough to relay, yet accepted by Aster
+/// at `pay_by` (Unix seconds).
 pub(crate) fn transfer_nonce_window(now: i64, pay_by: i64) -> RangeInclusive<i128> {
     let earliest = i128::from(now) + i128::from(NONCE_AHEAD_SECONDS);
     let latest = (i128::from(now) + i128::from(NONCE_LEAD_SECONDS))
@@ -188,8 +181,7 @@ pub(crate) fn transfer_nonce_window(now: i64, pay_by: i64) -> RangeInclusive<i12
     earliest * MICROS..=latest * MICROS
 }
 
-/// The `clientTranId` of a fill's transfer: its id in 32 lowercase hex digits. Aster moves
-/// nothing more for a repeated one.
+/// The `clientTranId` of a fill's transfer: its id in 32 lowercase hex digits.
 pub fn client_id(fill: FillId) -> String {
     fill.as_uuid().simple().to_string()
 }
@@ -204,8 +196,7 @@ pub struct Transfer {
     pub to: Address,
     /// The transfer's id (`clientTranId`): Aster moves nothing more for a repeated one.
     pub client_id: String,
-    /// The nonce, in Unix microseconds as Aster writes it (the TypeScript SDK's `nonce` is in
-    /// seconds).
+    /// The nonce, in Unix microseconds.
     pub nonce: u64,
     /// The account paying.
     pub user: Address,

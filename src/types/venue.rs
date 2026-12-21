@@ -23,8 +23,7 @@ open_enum! {
 }
 
 impl VenueId {
-    /// Decimals of the venue's token: 6 for USDC and pUSD, 18 for Aster's USDT; `None` for a
-    /// venue this SDK version does not know.
+    /// 6 for USDC and pUSD, 18 for Aster's USDT; `None` for an unknown venue.
     pub fn decimals(&self) -> Option<u8> {
         match self {
             Self::Hyperliquid | Self::Polymarket | Self::Gmx | Self::Lighter => Some(6),

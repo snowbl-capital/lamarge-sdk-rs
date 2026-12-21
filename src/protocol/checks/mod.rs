@@ -34,6 +34,11 @@ fn signed(seconds: u64) -> i64 {
     i64::try_from(seconds).unwrap_or(i64::MAX)
 }
 
+/// `Ok` when `ok`, else a [`differs`] failure of `detail`.
+pub(crate) fn ensure(ok: bool, detail: &'static str) -> Result<(), VerificationError> {
+    if ok { Ok(()) } else { Err(differs(detail)) }
+}
+
 /// The first rule that does not hold, as a [`differs`] failure of its detail.
 pub(crate) fn differs_unless(
     rules: impl IntoIterator<Item = (bool, &'static str)>,

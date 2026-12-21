@@ -16,8 +16,6 @@ fn with_contract(name: &str, chain: u64, contract: &str) -> Value {
     raw
 }
 
-/// `deployments.test.ts` "each environment's pinned escrow may be named, on its own chain":
-/// here only the client's own environment's (a delta from TypeScript).
 #[test]
 fn only_the_environments_escrow_on_the_venues_chain_is_accepted() {
     let production = sample("fund_offer");
@@ -40,8 +38,6 @@ fn only_the_environments_escrow_on_the_venues_chain_is_accepted() {
     }
 }
 
-/// `aster.test.ts` "Aster signs only quote sets, in its own domain"; `deployments.test.ts` "a
-/// signing bundle is refused whole when one … names an unpinned domain".
 #[test]
 fn a_venue_settled_inside_itself_signs_only_quote_sets_in_its_domain() {
     let lighter = sample("quote_set_lighter");

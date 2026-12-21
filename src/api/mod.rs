@@ -1,6 +1,4 @@
-//! Resource handles: cheap borrows of a [`Client`](crate::Client), `Session` or `Quoter`,
-//! one per API area. A handle is reachable only from the credentials allowed to call it, so an
-//! unauthorised call does not compile.
+//! Resource handles, one per API area, reachable only from the credentials allowed to call them.
 
 mod account;
 mod bridges;
@@ -33,8 +31,7 @@ use crate::{
 /// The most items a history page returns.
 const PAGE_LIMIT_MAX: u16 = 500;
 
-/// Declares a handle: the client state and the credential its requests carry. The state is
-/// borrowed as an `Arc` so a handle can hand owned copies to streams that outlive it.
+/// Declares a handle: the client state (an `Arc`, so streams can outlive it) and its credential.
 macro_rules! handle {
     ($( $(#[$meta:meta])* $name:ident; )+) => {$(
         $(#[$meta])*
@@ -105,16 +102,6 @@ impl PageRequest {
     pub fn after(mut self, cursor: PageCursor) -> Self {
         self.after = Some(cursor);
         self
-    }
-
-    /// The cursor the page follows, if any.
-    pub(crate) fn cursor(&self) -> Option<&PageCursor> {
-        self.after.as_ref()
-    }
-
-    /// The item limit; `None` leaves the server's default (100).
-    pub(crate) fn limit(&self) -> Option<u16> {
-        self.limit
     }
 }
 

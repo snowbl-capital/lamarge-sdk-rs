@@ -1,9 +1,7 @@
 //! Response models of the API operations the SDK maps.
 //!
-//! Response structs are `#[non_exhaustive]` with public fields; unknown fields are ignored and
-//! unknown enum values land in an `Unknown` variant, so server additions do not break decoding.
-//! `typed_data` fields are kept as served, for inspection: the SDK checks them before signing,
-//! and a caller never builds one.
+//! Structs are `#[non_exhaustive]`; unknown fields are ignored and unknown enum values land in
+//! `Unknown`. `typed_data` is kept as served: the SDK checks it before signing.
 
 mod account;
 pub(crate) mod credential;
@@ -49,8 +47,7 @@ pub use withdrawal::*;
 
 use serde::{Deserialize, Deserializer};
 
-/// For a required, nullable field: `#[serde(deserialize_with = "required")]` on an `Option`
-/// refuses a missing key and reads `null` as `None`. (An `Option` field is otherwise optional.)
+/// For a required, nullable `Option` field: refuses a missing key, reads `null` as `None`.
 pub(crate) fn required<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,

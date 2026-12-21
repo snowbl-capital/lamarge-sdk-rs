@@ -28,8 +28,8 @@ pub enum Environment {
     /// API `https://api.dev.lamarge.trade` (tailnet), sign-in origin
     /// `https://app.dev.lamarge.trade`, development escrows.
     Development,
-    /// Any API, its escrow environment resolved from its venues. `https` is required except for
-    /// `localhost`, `127.0.0.1` and `[::1]`.
+    /// Any API, its escrow environment resolved from its venues. `https` is required except on
+    /// localhost.
     Custom {
         /// The API base URL; it may carry a path.
         api_url: String,
@@ -67,9 +67,8 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// `max_attempts` counts the first attempt (0 is taken as 1). Backoff waits are uniform in
-    /// `[0, min(base_delay · 2^n, max_delay))` after the `n`-th failure (from 0); a `Retry-After`
-    /// above `max_delay` returns the error instead of waiting.
+    /// `max_attempts` counts the first attempt (0 is 1). Backoff is uniform in `[0, min(base_delay
+    /// · 2^n, max_delay))`; a `Retry-After` above `max_delay` returns the error.
     pub fn new(max_attempts: u32, base_delay: Duration, max_delay: Duration) -> Self {
         Self { max_attempts: max_attempts.max(1), base_delay, max_delay }
     }
@@ -160,20 +159,18 @@ impl Client {
         api::PublicEvents { inner: &self.inner, auth: None }
     }
 
-    /// Reads the venues (`GET /v1/venues`) and checks every chain they list against the
-    /// deployments this release pins; returns the escrow environment they belong to.
+    /// Checks every chain `GET /v1/venues` lists against this release's pins; returns their escrow
+    /// environment.
     ///
     /// Fails with [`Error::Verification`] (kind `Deployment`) when a chain differs from the pins,
-    /// the escrows span environments or are not the named environment's, or no escrow venue is
-    /// enabled.
+    /// the escrows span environments or are not the named one's, or no escrow venue is enabled.
     pub async fn check_deployment(&self) -> Result<EscrowEnvironment> {
         let venues: Vec<Venue> = self.market().venues().await?;
         Ok(check_deployment(&venues, self.inner.environment.escrow_environment())?)
     }
 
-    /// The address owning Lighter account `index`, as Lighter's public API reports it (never
-    /// LaMarge's record of a link), read through [`ClientBuilder::lighter_reads`] when set;
-    /// `None` when Lighter answers for no such account.
+    /// The address owning Lighter account `index`, as Lighter's API reports it (never LaMarge's
+    /// link record); `None` for no such account.
     pub async fn lighter_account_owner(
         &self,
         index: u64,
@@ -181,22 +178,18 @@ impl Client {
         crate::flows::lighter_owner(&self.inner, index).await
     }
 
-    /// Signs in with Sign-In with Ethereum: the deployment check and the challenge are asked
-    /// together and the deployment decides first; the challenge must name this environment's
-    /// app origin, the signer's address and a current window before it is signed
-    /// (`personal_sign`).
+    /// Signs in with Sign-In with Ethereum after the deployment check; the challenge must name this
+    /// environment's app origin, the signer's address and a current window.
     ///
-    /// `journal` is where the session's flows save signatures before submitting them: a
-    /// [`Journal`], or any [`Store`](crate::store::Store) (wrapped in a new journal). Sessions
-    /// that share persistence must share one journal (clone it), so they share its locks.
+    /// `journal` holds the flows' signatures before submission: a [`Journal`], or any
+    /// [`Store`](crate::store::Store). Sessions sharing persistence must share one journal (clone
+    /// it) to share its locks.
     ///
     /// # Errors
     ///
-    /// - [`Error::Verification`]: the deployment differs from the pins, or the challenge names
-    ///   another origin, address or window; nothing was signed.
+    /// - [`Error::Verification`]: the deployment or the challenge differs; nothing was signed.
     /// - [`Error::Signer`]: the signer failed or signed with another key.
-    /// - [`Error::Api`], [`Error::Transport`], [`Error::Decode`]: the API refused or was not
-    ///   reached.
+    /// - [`Error::Api`], [`Error::Transport`], [`Error::Decode`].
     ///
     /// # Examples
     ///
@@ -217,13 +210,12 @@ impl Client {
         Session::sign_in(self, SigningKey::new(signer), journal.into()).await
     }
 
-    /// Resumes a saved session after the deployment check. `journal` as in
+    /// Resumes a saved session after the deployment check; `journal` as in
     /// [`sign_in`](Self::sign_in).
     ///
     /// # Errors
     ///
-    /// - [`Error::Verification`]: the deployment differs from the pins, or `GET /v1/me` names
-    ///   another address than the signer's.
+    /// - [`Error::Verification`]: the deployment differs, or `GET /v1/me` names another address.
     /// - [`Error::Api`] (`401` for an expired or revoked session), [`Error::Transport`],
     ///   [`Error::Decode`].
     pub async fn resume_session<S, J>(
@@ -243,8 +235,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`], before any request: `quote_signer` is not the credential's
-    ///   quote signer.
+    /// - [`Error::InvalidRequest`] before any request when `quote_signer` is not the credential's.
     /// - [`Error::Verification`]: the deployment differs from the pins.
     /// - [`Error::Api`], [`Error::Transport`], [`Error::Decode`].
     pub async fn quoter<S>(&self, credential: MakerCredential, quote_signer: S) -> Result<Quoter>
@@ -268,11 +259,8 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Performs the client's reads of Lighter's public API in place of its own HTTP client, so they
-/// leave from the caller's address and count in the caller's rate budget there.
-///
-/// The SDK reads Lighter directly to learn which address owns an account index before it signs
-/// a take delivering to, or paying from, Lighter. Set with [`ClientBuilder::lighter_reads`].
+/// Performs the client's reads of Lighter's public API (account owners, checked before signing), so
+/// they leave from the caller's address and rate budget. Set with [`ClientBuilder::lighter_reads`].
 ///
 /// ```
 /// use lamarge::{LighterRead, LighterReads};
@@ -291,11 +279,8 @@ impl fmt::Debug for Client {
 /// }
 /// ```
 pub trait LighterReads: Send + Sync {
-    /// Sends `GET url` (Lighter's public API, query included; the SDK expects JSON) and returns
-    /// the answer's status and body. An `Err` means no answer was received.
-    ///
-    /// The SDK applies its own 10-second deadline, never retries, refuses any status other than
-    /// 2xx and reads at most 16 MiB of the body.
+    /// Sends `GET url` and returns the status and body; `Err` when no answer came. The SDK applies
+    /// a 10 s deadline, never retries, refuses non-2xx and reads at most 16 MiB.
     fn get<'a>(&'a self, url: &'a str) -> LighterRead<'a>;
 }
 
@@ -359,22 +344,19 @@ impl ClientBuilder {
         self
     }
 
-    /// Sends the client's reads of Lighter's public API through `reads` (default: the client's own
-    /// HTTP client).
+    /// Sends Lighter's reads through `reads` instead of the client's HTTP client.
     pub fn lighter_reads(mut self, reads: impl LighterReads + 'static) -> Self {
         self.lighter_reads = Some(Arc::new(reads));
         self
     }
 
-    /// Sends every request to the API through `exchange` (default: the client's own HTTP
-    /// client). Lighter's reads keep their own carrier ([`Self::lighter_reads`]).
+    /// Sends every API request through `exchange` instead of the client's HTTP client.
     pub fn http_exchange(mut self, exchange: impl HttpExchange + 'static) -> Self {
         self.http_exchange = Some(Arc::new(exchange));
         self
     }
 
-    /// Opens the event WebSocket's connection through `connector` (default: a TCP connection of
-    /// the client's own).
+    /// Opens the event WebSocket through `connector` instead of a TCP connection.
     pub fn stream_connector(mut self, connector: impl StreamConnector + 'static) -> Self {
         self.stream_connector = Some(Arc::new(connector));
         self
@@ -396,8 +378,8 @@ impl ClientBuilder {
 
     /// Builds the client.
     ///
-    /// Fails with [`Error::Config`] for an invalid or non-HTTPS URL (outside localhost), an
-    /// invalid user agent, or a TLS setup failure.
+    /// Fails with [`Error::Config`] for an invalid or non-HTTPS URL (outside localhost), an invalid
+    /// user agent, or a TLS setup failure.
     pub fn build(self) -> Result<Client> {
         let (api_url, app_origin) = self.environment.urls();
         let api = api_base(api_url)?;

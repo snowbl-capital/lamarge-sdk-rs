@@ -35,8 +35,8 @@ const MAX_RTT_MS: u64 = 60_000;
 /// The oldest round trip a lease reports.
 const MAX_RTT_AGE_MS: u64 = 120_000;
 
-/// A maker's prices and stock on one venue: what it pays to receive one unit there (`buy`),
-/// what it asks to deliver one unit from its pool there (`sell`), in USDC from 0.90 to 1.10.
+/// A maker's prices and stock on one venue: `buy` per unit received, `sell` per unit delivered, in
+/// USDC from 0.90 to 1.10.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PriceLine {
     venue: VenueId,
@@ -47,8 +47,7 @@ pub struct PriceLine {
 }
 
 impl PriceLine {
-    /// A line offering `stock` (in `venue` base units) of the identity's pool on `venue`, without
-    /// prices yet. Stock needs a sell price; zero stock delivers nothing.
+    /// Offers `stock` (`venue` base units) of the pool, without prices. Stock needs a sell price.
     pub fn new(venue: VenueId, stock: Amount) -> Self {
         Self { venue, buy: None, sell: None, stock, min_fill: None }
     }
@@ -92,7 +91,7 @@ pub struct QuoteLinesRequest {
 
 impl QuoteLinesRequest {
     /// `lines`, one per venue; `recipients`, the maker's address paid on each venue it buys on;
-    /// `valid_until`, the last admission time, within the next five minutes.
+    /// `valid_until`, within the next five minutes.
     pub fn new(
         lines: Vec<PriceLine>,
         recipients: BTreeMap<VenueId, Address>,
@@ -103,7 +102,7 @@ impl QuoteLinesRequest {
 }
 
 /// `PUT /v1/quote-identities/{id}/lease` body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct LeaseInput {
     pub(crate) ttl_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,7 +112,7 @@ pub(crate) struct LeaseInput {
 }
 
 /// `POST /v1/quote-lines/prepare` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct QuoteLinesInput {
     pub(crate) quote_identity_id: QuoteIdentityId,
     pub(crate) expected_revision: Revision,
@@ -123,24 +122,22 @@ pub(crate) struct QuoteLinesInput {
 }
 
 /// `POST /v1/quote-lines` body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct QuoteLinesPublication {
     pub(crate) preparation_id: Uuid,
     pub(crate) signatures: Vec<DraftSignature>,
 }
 
 /// One draft's quote set signature.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct DraftSignature {
     pub(crate) draft_id: Uuid,
     pub(crate) signature: SignatureBytes,
 }
 
 impl Quoter {
-    /// Renews the identity's lease for `ttl` (5 to 120 seconds, whole seconds): its quotes
-    /// admit takes only while a lease runs. Reports the round trip of the quoter's latest
-    /// answered request (lease, lines, publication or cancellation) when it took at most a minute
-    /// and completed at most two minutes ago.
+    /// Renews the identity's lease for `ttl` (5 to 120 whole seconds); quotes admit takes only
+    /// under a lease. Reports the latest API round trip when recent.
     ///
     /// A `ttl` out of range fails with [`Error::InvalidRequest`] before any request.
     pub async fn lease(&self, ttl: Duration) -> Result<Lease> {
@@ -163,25 +160,20 @@ impl Quoter {
         self.timed(self.transport().send(Call::new(&ops::GET_QUOTE_LINES), self.auth())).await
     }
 
-    /// Replaces the identity's lines: every pool switches at once, or none. The lines are
-    /// prepared against the published revision, and each pool's quote set is rebuilt from the
-    /// request (the caller's prices, stock, minimum fill and recipients, a sequence above the
-    /// pool's last, settling an hour after `valid_until`, in the pool's escrow domain) before
-    /// the quote key signs it; only pools without stock may be cancelled.
+    /// Replaces the identity's lines atomically. Each pool's quote set is rebuilt from the request
+    /// and checked before the quote key signs it; only pools without stock may be cancelled.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`] before any request: a venue twice, a buy price above its sell
-    ///   price, stock without a sell price, a venue bought on without a recipient, or
-    ///   `valid_until` not within the next five minutes; `Verification(Unsupported)` for a venue
-    ///   this release does not pin.
+    ///   price, stock without a sell price, a bought venue without a recipient, or `valid_until`
+    ///   beyond five minutes; `Verification(Unsupported)` for an unpinned venue.
     /// - `Verification(..)` when the preparation differs from the request; nothing is signed.
-    /// - `STATE_CONFLICT` (the lines changed since they were read) or `STALE_QUOTE`: publish
-    ///   again.
+    /// - `STATE_CONFLICT` or `STALE_QUOTE`: publish again.
     ///
     /// # Cancellation
     ///
-    /// Dropping the future is safe: an unpublished preparation expires in five minutes.
+    /// Safe: an unpublished preparation expires in five minutes.
     ///
     /// # Examples
     ///
@@ -207,8 +199,7 @@ impl Quoter {
     }
 
     async fn publish(&self, request: &QuoteLinesRequest) -> Result<QuoteLines> {
-        // Not journalled: each preparation's drafts take new sequences and the server refuses a
-        // stale revision or sequence, so lines signed again only supersede the earlier ones.
+        // Not journalled: lines signed again only supersede the earlier ones.
         let transport = self.transport();
         let valid_until = validate(request, transport.now())?;
         let lines: Vec<QuoteLine> = request.lines.iter().map(PriceLine::to_wire).collect();
@@ -251,8 +242,7 @@ impl Quoter {
         Ok(published)
     }
 
-    /// Pulls every quote of the identity at once: its generation and each of its orders'
-    /// `cancel_epoch` advance; reserved fills continue. Never retried.
+    /// Pulls every quote of the identity at once; reserved fills continue. Never retried.
     pub async fn cancel_all(&self) -> Result<IdentityCancellation> {
         let call = Call::new(&ops::CANCEL_IDENTITY_QUOTES).segment(self.identity().id);
         self.timed(self.transport().send(call, self.auth())).await
@@ -269,8 +259,7 @@ impl Quoter {
     }
 }
 
-/// The lease's `(api_rtt_ms, api_rtt_age_ms)` at `now` from the latest round trip and its
-/// completion: only a round trip of at most a minute, completed at most two minutes ago.
+/// Only a round trip of at most a minute, completed at most two minutes ago.
 fn telemetry(sample: Option<(Duration, Instant)>, now: Instant) -> Option<(u64, u64)> {
     let (rtt, completed) = sample?;
     let rtt = u64::try_from(rtt.as_millis()).ok()?;
@@ -278,8 +267,6 @@ fn telemetry(sample: Option<(Duration, Instant)>, now: Instant) -> Option<(u64, 
     (rtt <= MAX_RTT_MS && age <= MAX_RTT_AGE_MS).then_some((rtt, age))
 }
 
-/// The request's last admission time in Unix seconds, once its lines and recipients are
-/// consistent.
 fn validate(request: &QuoteLinesRequest, now: DateTime<Utc>) -> Result<u64> {
     let invalid = |message: &'static str| Err(Error::InvalidRequest(message.into()));
     let mut venues = BTreeSet::new();

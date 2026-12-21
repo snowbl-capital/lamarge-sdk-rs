@@ -1,6 +1,5 @@
-//! Moves run to their end: LaMarge's makers first, as far as they fill at the move's floor rate,
-//! then an external bridge (Relay) for the rest, every part attached to one move and counted
-//! against its `amount_in` in the journal, so that no fund is left between two parts.
+//! Moves run to their end: LaMarge's makers first, then a bridge for the rest, every part counted
+//! against `amount_in` in the journal.
 
 use std::time::Duration;
 
@@ -15,10 +14,10 @@ use self::{
 };
 use super::{
     DirectOutcome, DirectWait, PendingReason, Recipient, RouteLeg, RouteOutcome, RouteRequest,
-    TradeTerms, TransferOutcome, TransferRequest,
+    TradeTerms, TransferOutcome, TransferRequest, client_id,
     conversion::ConversionTerms,
-    direct, records,
-    transfer::{TransferOut, transfer_out_key, unsigned_reservation},
+    direct, poll_until, records, take,
+    transfer::{TransferOut, TransferPointer, transfer_out_key, unsigned_reservation},
 };
 use crate::{
     Error, Result, SendStatus, Session, TransactionSender,
@@ -26,8 +25,8 @@ use crate::{
     deployments,
     model::{
         ArrivalState, BridgeFees, BridgeProvider, BridgeState, BridgeUnavailable, ConversionState,
-        DirectState, FillState, Funding, Move, MoveCandidate, MoveEndpoint, MoveMode, MoveVenue,
-        Route, TransferIntent, WithdrawalState,
+        DirectState, Funding, Move, MoveCandidate, MoveEndpoint, MoveMode, MoveVenue, Route,
+        TransferIntent, WithdrawalState,
     },
     protocol::{
         aster,
@@ -40,14 +39,13 @@ use crate::{
 mod bridging;
 mod budget;
 
-/// How many bridges a leg tries in turn, each after one that ended with nothing debited.
+/// Bridges a leg tries, each after one that debited nothing.
 const BRIDGE_ATTEMPTS: u32 = 4;
 
-/// A move to run with [`Session::move_funds`]: its terms as created, and its recipient.
+/// A move to run with [`Session::move_funds`].
 ///
-/// Persist the whole request (it is serializable) before the first call, then run that same
-/// request again to resume: its plan, its parts and their signatures are journalled under the
-/// move's `client_move_id`, and the same id with other terms is refused.
+/// Persist the request before the first call and run it again to resume; `client_move_id` with
+/// other terms is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveFundsRequest {
     terms: MoveRequest,
@@ -61,8 +59,7 @@ pub struct MoveFundsRequest {
 }
 
 impl MoveFundsRequest {
-    /// The move `terms` to `recipient`, the one `terms` was made with, reading every 2 s while
-    /// funds, payments or approvals arrive, for up to 10 minutes each.
+    /// The move `terms` to `recipient`, polling every 2 s for up to 10 minutes per wait.
     ///
     /// # Errors
     ///
@@ -81,19 +78,15 @@ impl MoveFundsRequest {
         })
     }
 
-    /// The first quote's mode, [`MoveMode::Fast`] when unset. A plan already
-    /// journalled keeps its own.
+    /// The first quote's mode, [`MoveMode::Fast`] when unset. A journalled plan keeps its own.
     #[must_use]
     pub fn mode(mut self, mode: MoveMode) -> Self {
         self.mode = Some(mode);
         self
     }
 
-    /// Narrows the bridge providers the move may take, as [`MoveQuery::providers`]: its plan
-    /// and every bridge of the move. The plan journals it, and a move already planned keeps its
-    /// journalled narrowing, none for a plan journalled before narrowings, whatever a later run
-    /// names (a warning is logged when it names another; unset, it says nothing). None leaves the
-    /// move to LaMarge's makers, the rest unallocated as `unsupported`.
+    /// Narrows the bridge providers, as [`MoveQuery::providers`]. A journalled plan keeps its own;
+    /// an empty list leaves the move to LaMarge's makers.
     #[must_use]
     pub fn providers(mut self, providers: impl IntoIterator<Item = BridgeProvider>) -> Self {
         self.providers = Some(providers.into_iter().collect());
@@ -120,8 +113,7 @@ impl MoveFundsRequest {
     }
 }
 
-/// The plan a move follows: its first quote, kept in the journal and read back by every later
-/// run.
+/// The plan a move follows: its first quote, journalled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MovePlan {
@@ -133,23 +125,19 @@ pub struct MovePlan {
     pub unallocated: Amount,
     /// Why.
     pub reason: Option<String>,
-    /// Why no bridge leaves the origin at all, whatever the amount.
+    /// Why no bridge leaves the origin, whatever the amount.
     pub blocked: Option<BridgeUnavailable>,
-    /// The bridge provider the plan takes; `None` when it priced no bridge, or for a plan
-    /// journalled before providers were named, both bridged through Relay, or with a narrowing
-    /// through each provider it allows in turn.
+    /// The plan's bridge provider; `None` when it priced none (Relay, or each narrowed provider in
+    /// turn).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<BridgeProvider>,
-    /// Its bridge's fees as quoted, in the destination token's base units (`origin`: Aster's
-    /// withdrawal fee); `None` when it priced no bridge, or for a plan journalled before.
+    /// Its bridge's fees as quoted, in destination base units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fees: Option<BridgeFees>,
-    /// The bridge providers the move was narrowed to ([`MoveFundsRequest::providers`]), in this
-    /// crate's order; `None` for every one it carries out, as for a plan journalled before.
+    /// The narrowing ([`MoveFundsRequest::providers`]); `None` for every carried provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<Vec<BridgeProvider>>,
-    /// What its first quote ranked under the move's mode ([`crate::model::MoveQuote::candidates`]), the
-    /// plan's own marked; `None` from a server before it, or for a plan journalled before.
+    /// The first quote's [`candidates`](crate::model::MoveQuote::candidates), if any.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -158,13 +146,11 @@ pub struct MovePlan {
     pub candidates: Option<Vec<MoveCandidate>>,
 }
 
-/// The provider a narrowed plan without one journals: an earlier version, which reads no
-/// narrowing and bridges a plan without a provider through Relay, refuses it before any request.
+/// Journalled for a narrowed plan without a provider, so that versions without narrowing refuse it.
 const NO_PROVIDER: &str = "none";
 
 impl MovePlan {
-    /// The providers the move's bridges try in turn: the plan's; without one, Relay, or each the
-    /// narrowing allows, none for a move narrowed to LaMarge's makers.
+    /// The providers the move's bridges try in turn.
     fn bridge_providers(&self) -> Vec<BridgeProvider> {
         match (&self.provider, &self.providers) {
             (Some(provider), _) => vec![provider.clone()],
@@ -173,7 +159,6 @@ impl MovePlan {
         }
     }
 
-    /// As journalled: a narrowed plan without a provider names [`NO_PROVIDER`].
     fn journalled(&self) -> Self {
         let mut plan = self.clone();
         if plan.providers.is_some() && plan.provider.is_none() {
@@ -192,8 +177,6 @@ impl MovePlan {
     }
 }
 
-/// The providers that answered a leg's bridge they have no route for (`unsupported`), each
-/// journalled before the next is asked.
 #[derive(Serialize, Deserialize)]
 struct Unrouted {
     providers: Vec<BridgeProvider>,
@@ -203,8 +186,7 @@ struct Unrouted {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum MoveOutcome {
-    /// Every part placed and the move closed with what none carries: its parts settle on their
-    /// own (`settling`), or did (`final`).
+    /// Every part placed and the move closed.
     Closed(Box<Move>),
     /// Nothing failed; run the same request again later.
     Pending {
@@ -219,30 +201,27 @@ pub enum MoveOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum MoveWait {
-    /// LaMarge's payment from a wallet has not executed: a bridge from that wallet waits for it.
+    /// LaMarge's payment from a wallet has not executed.
     Payment,
-    /// The funds have not reached the payer's wallet, or are short of a bridge's deposit.
+    /// The funds have not reached the payer's wallet.
     Withdrawal,
-    /// A bridge awaits its signatures' acceptance, its deposit's outcome, an approval or its
-    /// expiry, or the provider is unavailable.
+    /// A bridge awaits signatures, its deposit's outcome, an approval or its expiry.
     Bridge,
     /// The route's second take cannot meet the move's floor yet.
     Route,
-    /// The sender sent nothing (the owner declined, a signature timed out, gas was missing). A
-    /// refused bridge deposit is asked again through a new bridge on the next run; a GMX
-    /// withdrawal, which has no nonce, is never asked again: it is released once it expires.
+    /// The sender sent nothing. A bridge deposit is asked again through a new bridge; a GMX
+    /// withdrawal is never asked again and is released once it expires.
     NotSent,
     /// LaMarge's transfer waits.
     Transfer(PendingReason),
 }
 
-/// An endpoint equal to another: the venue, and a wallet's chain and token.
 fn same_endpoint(a: &MoveEndpoint, b: &MoveEndpoint) -> bool {
     a.venue == b.venue
         && (a.venue != MoveVenue::Wallet || (a.chain_id == b.chain_id && a.token == b.token))
 }
 
-/// An address, compared in any case, or a Lighter account index, compared exactly.
+/// An address in any case, or a Lighter account index exactly.
 fn same_recipient(value: &str, recipient: &str) -> bool {
     if recipient.bytes().all(|byte| byte.is_ascii_digit()) {
         return value == recipient;
@@ -250,9 +229,8 @@ fn same_recipient(value: &str, recipient: &str) -> bool {
     matches!((value.parse::<Address>(), recipient.parse::<Address>()), (Ok(a), Ok(b)) if a == b)
 }
 
-/// Whether an unpaid part's transfer is cancelled before its funds are counted: neither taken,
-/// cancelled nor funded by a withdrawal, nor converting. LaMarge keeps a transfer whose
-/// conversion is prepared or sent until the conversion resolves (it expires at its deadline).
+/// Whether an unpaid part's transfer is cancelled before its funds are counted: not taken,
+/// cancelled, withdrawal-funded or converting.
 fn dismissable(intent: &TransferIntent) -> bool {
     let converting = intent.conversion.as_ref().is_some_and(|conversion| {
         matches!(
@@ -266,8 +244,7 @@ fn dismissable(intent: &TransferIntent) -> bool {
         && !converting
 }
 
-/// The LaMarge venue an endpoint maps to: an account's own, or the escrow venue on a wallet's
-/// chain (none on BSC).
+/// An account's venue, or the escrow venue on a wallet's chain (none on BSC).
 fn move_venue(endpoint: &MoveEndpoint) -> Option<VenueId> {
     if endpoint.venue == MoveVenue::Wallet {
         return [VenueId::Hyperliquid, VenueId::Polymarket, VenueId::Gmx].into_iter().find(
@@ -280,8 +257,8 @@ fn move_venue(endpoint: &MoveEndpoint) -> Option<VenueId> {
     deployments::chain(&venue).is_some().then_some(venue)
 }
 
-/// The least a take to a wallet on `to` delivers so that its recipient receives `least`:
-/// Polygon's swap bound inverted, rounded up.
+/// The least a take to a wallet on `to` delivers so its recipient receives `least`: Polygon's swap
+/// bound inverted, rounded up.
 fn delivery_floor(to: &VenueId, least: U256) -> Result<U256> {
     let out = if *to == VenueId::Polymarket {
         let bps = U256::from(deployments::WALLET_SWAP_MIN_BPS);
@@ -295,10 +272,8 @@ fn delivery_floor(to: &VenueId, least: U256) -> Result<U256> {
     Ok(out)
 }
 
-/// What a Lighter origin's transfer carries of `external`, the part less Lighter's fee in the plan
-/// (its bridge quote's `fees.origin`, in the destination's units), and that fee: the bridge's
-/// floor still covers the whole part. Without a priced fee, or one taking the whole part, nothing
-/// is sent and the part is unallocated.
+/// A Lighter origin's transfer amount (`external` less `fees.origin`) and that fee; `None` when
+/// unpriced or the fee takes it all.
 fn lighter_part(
     plan: &MovePlan,
     terms: &MoveRequest,
@@ -319,21 +294,15 @@ fn lighter_part(
     Ok(Some((external - fee, fee)))
 }
 
-fn client_id(text: String) -> Result<ClientId> {
-    ClientId::new(text).map_err(|_| differs(details::CLIENT_REQUEST_ID).into())
-}
-
 impl Session {
-    /// The plan `request` follows: its first quote ([`Moves::quote`](crate::api::Moves::quote)),
-    /// journalled under the move's id and read back afterwards. Concurrent first reads share one
-    /// quote. A caller choosing signers from LaMarge's route reads it the same way beforehand.
+    /// The plan `request` follows: its first quote, journalled. Call it first to choose signers
+    /// from LaMarge's route.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] when the move's id was planned with other terms, or before
-    /// anything when the request names a provider this crate does not carry out;
-    /// `Verification(Differs)` when the quote does not add up to the move's `amount_in`, or takes
-    /// a provider the move was not narrowed to.
+    /// [`Error::InvalidRequest`] when the move's id was planned with other terms or names an
+    /// unsupported provider; `Verification(Differs)` when the quote does not add up to `amount_in`
+    /// or takes a provider outside the narrowing.
     pub async fn move_plan(&self, request: &MoveFundsRequest) -> Result<MovePlan> {
         let narrowed = request.providers.as_deref().map(BridgeProvider::narrowing).transpose()?;
         let terms = &request.terms;
@@ -350,13 +319,10 @@ impl Session {
         }
         if let Some(plan) = records::load::<MovePlan>(self.journal(), &key).await? {
             let plan = plan.read();
-            // The journalled narrowing wins, none for a plan journalled before narrowings: a run
-            // never changes the providers its move's bridges may take. A run naming none has no
-            // opinion: only one naming another is told.
             if narrowed.is_some() && plan.providers != narrowed {
                 tracing::warn!(
                     client_move_id = %terms.client_move_id,
-                    "move planned with another narrowing of its bridge providers: the plan keeps its own"
+                    "move planned with other bridge providers: keeping the plan's"
                 );
             }
             return Ok(plan);
@@ -366,9 +332,7 @@ impl Session {
         Ok(plan)
     }
 
-    /// The move's plan from its first quote: LaMarge's part, and what neither part carries for
-    /// a lasting reason. A passing bridge refusal keeps the rest for the bridge, tried once
-    /// LaMarge's part ran.
+    /// A passing bridge refusal keeps the rest for the bridge, tried once LaMarge's part ran.
     async fn plan_for(
         &self,
         request: &MoveFundsRequest,
@@ -386,7 +350,6 @@ impl Session {
         if let Some(bps) = terms.max_fee_bps {
             query = query.max_fee_bps(bps);
         }
-        // A request naming no mode gets the plan from before modes: Relay only, nothing ranked.
         query = query.mode(request.mode.clone().unwrap_or(MoveMode::Fast));
         if let Some(providers) = &narrowed {
             query = query.providers(providers.iter().cloned());
@@ -430,40 +393,28 @@ impl Session {
         })
     }
 
-    /// [`Self::move_funds_with`] without a transaction sender: a move whose parts send nothing
-    /// from a wallet (a `HyperCore` bridge, LaMarge's part funded from a venue).
+    /// [`Self::move_funds_with`] for a move that sends nothing from a wallet.
     pub async fn move_funds(&self, request: &MoveFundsRequest) -> Result<MoveOutcome> {
         self.move_funds_with(request, None).await
     }
 
-    /// Moves `amount_in` from the move's origin to its destination: LaMarge's makers first, as far
-    /// as they fill at the floor rate, then an external bridge for the rest, every part attached
-    /// to one move ([`Moves::create`](crate::api::Moves::create)) and counted against its
-    /// `amount_in` in the journal. The bridge starts once LaMarge's part ran, and once its
-    /// payment executed when the bridge leaves a wallet. A Polymarket origin first withdraws the
-    /// rest to the payer's wallet there, a GMX origin by the payer's own `transferOut` through
-    /// `sender`. A LaMarge part that ends unpaid frees its share: what
-    /// its funding withdrawal moved is bridged from the wallet; from a Polymarket or GMX origin,
-    /// the rest of that share stays there, unallocated as `lamarge_unpaid`.
-    /// What no part carries is declared when the move is closed, with its reason.
+    /// Moves `amount_in`: LaMarge's makers first, as far as they fill at the floor rate, then a
+    /// bridge for the rest. A Polymarket or GMX origin first withdraws the rest to the payer's
+    /// wallet. A LaMarge part that ends unpaid frees its share: what reached the wallet is bridged,
+    /// what stayed at the origin is unallocated as `lamarge_unpaid`.
     ///
-    /// `sender` sends the transactions of a wallet: a wallet bridge's `approve` and deposit, a
-    /// Polygon conversion funding LaMarge's part, GMX's `transferOut`.
-    ///
-    /// Running the same request again resumes: the plan is the first one, LaMarge's part is
-    /// followed and never paid twice, a bridge is found again by its id, its signatures
-    /// submitted again and never signed anew, and a deposit of unknown outcome never asked
-    /// again.
+    /// `sender` sends the wallet's transactions. Running the same request again resumes: nothing is
+    /// paid or signed twice.
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`] before any request when the move's payer is not the session's
-    ///   address, or names a bridge provider this crate does not carry out.
-    /// - `Verification(Changed)` naming the term when the move, a part or a bridge is answered
-    ///   with other terms than the request's.
+    /// - [`Error::InvalidRequest`] before any request when the payer is not the session's address
+    ///   or a provider is unsupported.
+    /// - `Verification(Changed)` naming the term when the move, a part or a bridge differs from the
+    ///   request.
     /// - As [`Self::transfer`] and [`Self::route`] for LaMarge's part.
     ///
-    /// Waits that outlast the request's arrival timeout end in [`MoveOutcome::Pending`].
+    /// Timeouts end in [`MoveOutcome::Pending`].
     pub async fn move_funds_with(
         &self,
         request: &MoveFundsRequest,
@@ -482,8 +433,7 @@ struct MoveRun<'a> {
     sender: Option<&'a dyn TransactionSender>,
 }
 
-/// One bridge to place: its id, amount, whether it leaves the payer's wallet, and what the
-/// origin's withdrawal there cost on top (Aster's fee).
+/// One bridge to place; `origin_fee` is the origin's withdrawal fee on top (Aster's).
 struct Leg {
     id: ClientId,
     amount: U256,
@@ -491,17 +441,10 @@ struct Leg {
     origin_fee: U256,
 }
 
-/// What LaMarge's part left in the payer's wallet once it ended unpaid: its share of the move is
-/// then that alone, and it never runs again.
+/// What LaMarge's unpaid part left in the payer's wallet: from then on its whole share.
 #[derive(Debug, Serialize, Deserialize)]
 struct Freed {
     amount: Amount,
-}
-
-/// The transfer flow's pointer to the transfer it runs under a client id.
-#[derive(Deserialize)]
-struct Pointer {
-    intent: TransferId,
 }
 
 /// What no part carries, and the first reason why.
@@ -511,8 +454,7 @@ struct Unplaced {
 }
 
 impl Unplaced {
-    /// A leg its bridge refused: what it took from the origin. What Aster's withdrawal put in the
-    /// payer's BSC wallet stays there, said so: a move from that wallet carries it later.
+    /// Aster's withdrawal stays in the payer's BSC wallet, said so: a later move carries it.
     fn refused(&mut self, leg: &Leg, why: &str, aster: bool) {
         self.add(leg.amount + leg.origin_fee, why);
         if aster && leg.from_wallet {
@@ -520,7 +462,7 @@ impl Unplaced {
         }
     }
 
-    /// Adds `amount`, the reason of the first amount added kept.
+    /// Keeps the first reason.
     fn add(&mut self, amount: U256, why: &str) {
         if amount.is_zero() {
             return;
@@ -530,7 +472,6 @@ impl Unplaced {
     }
 }
 
-/// Where one pass of a withdrawal to the payer's wallet left it.
 enum Moved {
     Credited,
     Refused,
@@ -538,14 +479,16 @@ enum Moved {
     Waiting(Option<MoveWait>),
 }
 
-/// Aster's payouts on BSC carry at most eight decimals: in its 18-decimal USDT, multiples of this.
-const ASTER_PAYOUT_STEP: U256 = U256::from_limbs([10_000_000_000, 0, 0, 0]);
+/// An Aster withdrawal moves whole millionths of its 18-decimal USDT, the six decimals its
+/// signed amount is checked in: one with more is never signed. Aster itself pays out eight.
+fn aster_withdrawal_step() -> U256 {
+    deployments::ASTER.step()
+}
 
-/// A move's Aster withdrawal another store recorded, which this one only follows.
+/// Another store's Aster withdrawal for the move, only followed here.
 #[derive(Serialize, Deserialize)]
 struct Following {}
 
-/// Where one pass of the move's Aster withdrawal left it.
 enum Withdrawn {
     /// Recorded: followed to its arrival.
     Recorded,
@@ -555,7 +498,6 @@ enum Withdrawn {
     Following,
 }
 
-/// Where a move's Aster withdrawal stands for its bridge.
 enum AsterOut {
     /// What arrived in the BSC wallet, and Aster's fee on top of it.
     Arrived(U256, U256),
@@ -594,10 +536,8 @@ impl MoveRun<'_> {
         let plan = session.move_plan(self.request).await?;
         let mut current = self.check(session.moves().create(terms).await?)?;
         let move_id = current.id;
-        // No LaMarge venue on the origin chain (BSC): the move is the bridge's alone.
         let from = move_venue(&terms.from);
-        // The payer's wallet on the origin chain, which a Polymarket withdrawal or an unpaid
-        // LaMarge part's funding reached.
+        // Where a Polymarket withdrawal or an unpaid LaMarge part's funding lands.
         let wallet =
             from.as_ref().and_then(deployments::chain).map(|chain| (chain.id, chain.token));
 
@@ -613,8 +553,6 @@ impl MoveRun<'_> {
                 Ok(()) => {}
                 Err(Stop::Wait(reason)) => return Ok(Self::pending(move_id, reason)),
                 Err(Stop::Failed(error)) => {
-                    // An unpaid part keeps only what its funding withdrawal took from the
-                    // origin, now in the wallet.
                     let withdrawn = match self.release(move_id, error).await {
                         Ok(withdrawn) => withdrawn,
                         Err(Error::QuoteUnavailable(_)) => {
@@ -651,8 +589,7 @@ impl MoveRun<'_> {
             let origin = &terms.from.venue;
             let mut legs = Vec::new();
             if let Some(blocked) = &plan.blocked {
-                // No bridge leaves this origin: a freed LaMarge share stays unallocated; only
-                // what reached the wallet is bridged.
+                // No bridge leaves this origin: only what reached the wallet is bridged.
                 unplaced.add(external, blocked.as_str());
                 legs.push(leg("r", recovered, true, U256::ZERO)?);
             } else if matches!(origin, MoveVenue::Polymarket | MoveVenue::Gmx | MoveVenue::Aster) {
@@ -692,7 +629,6 @@ impl MoveRun<'_> {
         Ok(MoveOutcome::Closed(Box::new(read)))
     }
 
-    /// The move is the request's: its terms as created.
     fn check(&self, answer: Move) -> Result<Move> {
         let terms = self.terms();
         let ok = answer.client_move_id == terms.client_move_id
@@ -706,8 +642,7 @@ impl MoveRun<'_> {
         if ok { Ok(answer) } else { Err(changed(details::MOVE).into()) }
     }
 
-    /// LaMarge's part, through one take or a route through a venue between, its root attached to
-    /// the move; with a wallet origin, run until its payment pulled the funds from there.
+    /// LaMarge's part; from a wallet, run until its payment pulled the funds.
     #[expect(clippy::too_many_lines, reason = "the TypeScript runLamarge(), step by step")]
     async fn lamarge(
         &self,
@@ -738,8 +673,7 @@ impl MoveRun<'_> {
         if !ok {
             return Err(failed(differs(details::MOVE_PLAN).into()));
         }
-        // Delivered to a Polygon wallet, the take's pUSD floor pays the part's native-USDC floor
-        // after the escrow's swap bound.
+        // To a Polygon wallet, the pUSD floor covers the native-USDC floor after the swap bound.
         let part = relay::part_floor(plan.budget.get(), terms.min_out.get(), terms.amount_in.get())
             .ok_or_else(|| failed(differs(details::AMOUNT).into()))?;
         let least = if wallet_destination { delivery_floor(&to, part) } else { Ok(part) }
@@ -758,9 +692,7 @@ impl MoveRun<'_> {
                 let mut trade =
                     TradeTerms::new(from, to, route.amount_in, Amount::new(least), recipient)
                         .funding(funding);
-                if let Some(bps) = terms.max_fee_bps {
-                    trade = trade.max_fee_bps(bps);
-                }
+                trade.max_fee_bps = terms.max_fee_bps;
                 let mut transfer = TransferRequest::new(id, trade)
                     .move_id(move_id)
                     .poll_interval(poll)
@@ -780,9 +712,8 @@ impl MoveRun<'_> {
                 }
             }
             [first, second] => {
-                // The first take's floor is its share of the part's, as the route's expected
-                // output divides it; the second keeps the part's whole floor whatever the first
-                // delivered.
+                // The first take's floor is its share of the part's; the second keeps the whole
+                // floor.
                 let first_least =
                     relay::part_floor(first.amount_out.get(), least, route.amount_out.get())
                         .ok_or_else(|| failed(differs(details::AMOUNT).into()))?;
@@ -814,8 +745,8 @@ impl MoveRun<'_> {
                     Ok(RouteOutcome::Pending { reason, .. }) => {
                         return Err(Stop::Wait(MoveWait::Transfer(reason)));
                     }
-                    // Through `release` first: a first take no book pays frees the share; a second
-                    // that cannot meet the floor yet keeps the move waiting.
+                    // A first take no book pays frees the share; a second that cannot meet the
+                    // floor waits.
                     Err(error) => return Err(failed(error)),
                 }
             }
@@ -824,29 +755,22 @@ impl MoveRun<'_> {
         if terms.from.venue == MoveVenue::Hyperliquid || opened.closed_at.is_some() {
             return Ok(());
         }
-        // A bridge from a wallet waits until LaMarge's payment has pulled its funds from there.
-        let deadline = Instant::now() + arrival;
-        loop {
-            let intent = session.transfers().get(paid_by).await.map_err(failed)?;
+        let paid = || async {
+            let intent = session.transfers().get(paid_by).await?;
             let paying = match intent.take_id {
-                Some(take) => session.takes().get(take).await.map_err(failed)?.take.fills,
+                Some(take) => session.takes().get(take).await?.take.fills,
                 None => Vec::new(),
             };
-            if !paying
-                .iter()
-                .any(|fill| matches!(fill.state, FillState::Prepared | FillState::Reserved))
-            {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(Stop::Wait(MoveWait::Payment));
-            }
-            tokio::time::sleep(self.request.poll_interval).await;
-        }
+            Ok((!paying.iter().any(|fill| take::reserved(&fill.state))).then_some(()))
+        };
+        poll_until(Instant::now() + arrival, self.request.poll_interval, paid)
+            .await
+            .map_err(failed)?
+            .ok_or(Stop::Wait(MoveWait::Payment))
     }
 
-    /// What LaMarge's part moved to the payer's wallet, once every one of its transfers ended
-    /// unpaid; otherwise `error` again. A transfer not yet funded nor taken is cancelled first.
+    /// What LaMarge's part moved to the wallet once every transfer ended unpaid; otherwise `error`.
+    /// Unfunded, untaken transfers are cancelled first.
     async fn release(&self, move_id: MoveId, error: Error) -> Result<Amount> {
         let session = self.session;
         let mut ids: Vec<TransferId> = session
@@ -857,14 +781,12 @@ impl MoveRun<'_> {
             .iter()
             .map(|part| part.id.into())
             .collect();
-        // The transfer the flow journalled, also before the move lists it.
         let pointer = session.record_key(&format!("transfer:{move_id}.t"));
-        if let Some(known) = records::load::<Pointer>(session.journal(), &pointer).await?
+        if let Some(known) = records::load::<TransferPointer>(session.journal(), &pointer).await?
             && !ids.contains(&known.intent)
         {
             ids.push(known.intent);
         }
-        // Refused before a transfer existed: nothing of it can ever be signed.
         if ids.is_empty() {
             return if bridging::answered(&error) { Ok(Amount::ZERO) } else { Err(error) };
         }
@@ -872,8 +794,7 @@ impl MoveRun<'_> {
         for id in ids {
             let mut intent = session.transfers().get(id).await?;
             if dismissable(&intent) {
-                // A refusal or a lost answer cancels nothing this run counts on: the move ends on
-                // the error that stopped it, not on the cancellation's.
+                // The move ends on the error that stopped it, not on the cancellation's.
                 if let Err(cancel) = session.transfers().cancel(id).await {
                     tracing::warn!(transfer = %id, error = %cancel, "unpaid transfer not cancelled");
                     return Err(error);
@@ -884,9 +805,10 @@ impl MoveRun<'_> {
                 Some(_) => intent.take_final == Some(true),
                 None => intent.cancelled_at.is_some(),
             };
-            let settled = intent.withdrawal.as_ref().is_none_or(|withdrawal| {
-                matches!(withdrawal.state, WithdrawalState::Relayed | WithdrawalState::Refused)
-            });
+            let settled = intent
+                .withdrawal
+                .as_ref()
+                .is_none_or(|withdrawal| super::withdraw::is_final(&withdrawal.state));
             let converting = intent.conversion.as_ref().is_some_and(|conversion| {
                 conversion.state.as_ref() != Some(&ConversionState::Expired)
             });
@@ -896,19 +818,16 @@ impl MoveRun<'_> {
                 }
                 None => true,
             };
-            // A GMX `transferOut` counts what it moved once its funds arrived; one sent and not
-            // seen arriving, or of unknown outcome, may still move them.
+            // A `transferOut` counts once its funds arrived; one unseen or unknown may still move
+            // them.
             let out = session.record_key(&transfer_out_key(id));
             let sent_out = match records::load::<TransferOut>(session.journal(), &out).await? {
                 None => Some(U256::ZERO),
                 Some(asked) if asked.arrived => Some(asked.amount.get()),
-                Some(asked) if asked.hash.is_none() => match self.sender {
-                    Some(sender) => match sender.status(&asked.id).await {
-                        Ok(SendStatus::NotSent) => Some(U256::ZERO),
-                        _ => None,
-                    },
-                    None => None,
-                },
+                Some(asked) if asked.hash.is_none() => {
+                    matches!(super::status(self.sender, &asked.id).await, SendStatus::NotSent)
+                        .then_some(U256::ZERO)
+                }
                 Some(_) => None,
             };
             let Some(sent_out) = sent_out.filter(|_| ended && settled && !converting && unsigned)
@@ -925,9 +844,8 @@ impl MoveRun<'_> {
         Ok(Amount::new(moved))
     }
 
-    /// What a Polymarket or GMX origin withdraws to the wallet for the bridge: the amount a
-    /// withdrawal already counted asks, else `external` less what of a freed LaMarge share its
-    /// funding withdrawal left at the origin, for which the plan priced no bridge.
+    /// What a Polymarket or GMX origin withdraws for the bridge: what a counted withdrawal asks,
+    /// else `external` less the freed share left at the origin.
     async fn wallet_share(
         &self,
         plan: &MovePlan,
@@ -945,13 +863,11 @@ impl MoveRun<'_> {
         Ok(external.saturating_sub(unpriced))
     }
 
-    /// The budget part of the withdrawal to the wallet.
     fn wallet_part(&self) -> &'static str {
         if self.terms().from.venue == MoveVenue::Gmx { "gmx" } else { "withdrawal" }
     }
 
-    /// What a Polymarket, GMX or Aster origin moved to the payer's wallet for the bridge, and
-    /// Aster's fee on top of it, what it left unallocated added to `unplaced`.
+    /// What a venue origin moved to the wallet and Aster's fee; the rest goes to `unplaced`.
     async fn withdrawn(
         &self,
         move_id: MoveId,
@@ -960,8 +876,6 @@ impl MoveRun<'_> {
         external: U256,
         unplaced: &mut Unplaced,
     ) -> Result<std::result::Result<(U256, U256), MoveWait>> {
-        // The plan priced no bridge for a freed share: what of it never left the origin stays
-        // there, never withdrawn for a bridge LaMarge may refuse.
         let share = self.wallet_share(plan, freed, external).await?;
         let unpriced = external.checked_sub(share).ok_or(differs(details::MOVE_PLAN))?;
         unplaced.add(unpriced, "lamarge_unpaid");
@@ -978,9 +892,7 @@ impl MoveRun<'_> {
         Ok(Ok((moved, U256::ZERO)))
     }
 
-    /// From Aster, the part `share` less Aster's fee reaches the BSC wallet, the bridge's floor
-    /// still covering the whole part, once it arrived there: what arrived and the fee, what it
-    /// left unallocated added to `unplaced`.
+    /// What arrived of `share` on BSC and Aster's fee; the rest goes to `unplaced`.
     async fn aster_withdrawn(
         &self,
         move_id: MoveId,
@@ -993,18 +905,20 @@ impl MoveRun<'_> {
         }
         Ok(Ok(match self.aster_to_wallet(move_id, plan, share).await? {
             AsterOut::Arrived(moved, fee) => {
-                // Below Aster's eight decimals, or another store's smaller withdrawal: the rest
-                // stays on Aster.
+                // Below a millionth, or another store's smaller withdrawal: the rest stays on
+                // Aster.
                 let rest = share.saturating_sub(moved + fee);
-                let why =
-                    if rest < ASTER_PAYOUT_STEP { "below_minimum" } else { "withdrawal_recorded" };
+                let why = if rest < aster_withdrawal_step() {
+                    "below_minimum"
+                } else {
+                    "withdrawal_recorded"
+                };
                 unplaced.add(rest, why);
                 (moved, fee)
             }
             AsterOut::Ended(reason) => {
                 unplaced.add(share, reason);
-                // Aster's payout may still land in the payer's BSC wallet: the move says so,
-                // whatever came before.
+                // Aster's payout may still land in the wallet: this reason wins.
                 if reason == "arrival_unseen" {
                     unplaced.reason = Some(reason.to_owned());
                 }
@@ -1014,13 +928,8 @@ impl MoveRun<'_> {
         }))
     }
 
-    /// Withdraws from Aster to the session's BSC wallet once for the move, as
-    /// [`aster_withdrawal`](Self::aster_withdrawal) decides for `share`, then follows the move's
-    /// Aster withdrawal to its own arrival there (its `arrival`, the server's reading of Aster's
-    /// payout). A withdrawal the move already shows, another store's included, is followed
-    /// without preparing or signing anything, as is one another store recorded meanwhile
-    /// (`withdrawal_recorded`). A refusal for the payer's BNB (`gas_short`) withdraws nothing;
-    /// one never seen arriving ends the move (`arrival_unseen`) rather than wait.
+    /// Withdraws `share` to the session's BSC wallet once, then follows its `arrival`; one the move
+    /// already shows is only followed.
     async fn aster_to_wallet(
         &self,
         move_id: MoveId,
@@ -1051,8 +960,7 @@ impl MoveRun<'_> {
                 }
                 Some(_) => {}
                 None => {
-                    // The withdrawal another store recorded no longer shows: refused, nothing
-                    // left Aster.
+                    // Another store's withdrawal no longer shows: refused.
                     if records::load::<Following>(session.journal(), &following).await?.is_some() {
                         return ended("withdrawal_refused").await;
                     }
@@ -1070,8 +978,7 @@ impl MoveRun<'_> {
                     match self.aster_withdraw(move_id, out, fee).await? {
                         Withdrawn::Recorded => {}
                         Withdrawn::Ended(reason) => return ended(reason).await,
-                        // Another store's withdrawal for the move: only followed from now on,
-                        // never signed again.
+                        // Another store's withdrawal: followed, never signed here.
                         Withdrawn::Following => {
                             records::save(session.journal(), &following, &Following {}, true)
                                 .await?;
@@ -1086,9 +993,8 @@ impl MoveRun<'_> {
         }
     }
 
-    /// One pass of the move's Aster withdrawal `<move>.w` of `amount` to BSC, at most `fee` on top.
     async fn aster_withdraw(&self, move_id: MoveId, amount: U256, fee: U256) -> Result<Withdrawn> {
-        use crate::error::{ErrorCode, Reason};
+        use crate::error::Reason;
         let id = client_id(format!("{move_id}.w"))?;
         let request = super::WithdrawalRequest::new(
             id,
@@ -1105,12 +1011,7 @@ impl MoveRun<'_> {
             }
             Ok(_) => Withdrawn::Recorded,
             Err(Error::WithdrawalRefused { .. }) => Withdrawn::Ended("withdrawal_refused"),
-            Err(error)
-                if matches!(
-                    error.code(),
-                    Some(ErrorCode::VenueRejected | ErrorCode::WithdrawalExpired)
-                ) =>
-            {
+            Err(error) if super::withdraw::refusal(&error) => {
                 Withdrawn::Ended("withdrawal_refused")
             }
             // Nothing was recorded.
@@ -1127,11 +1028,9 @@ impl MoveRun<'_> {
         })
     }
 
-    /// How an Aster origin withdraws the part `amount` to the session's BSC wallet: what arrives
-    /// there and Aster's fee on top, as the withdrawal signed for the move, if any, else the part
-    /// less Aster's BSC fee read now, floored to the eight decimals Aster pays out. A lasting reason, withdrawing nothing, when the plan priced
-    /// no bridge, that fee alone breaks the part's floor or exceeds the plan's, or the chain's
-    /// withdrawable is short.
+    /// What an Aster withdrawal of `amount` delivers and its fee: the journalled one's, else
+    /// `amount` less the current fee floored to a millionth. A lasting reason when unpriced,
+    /// past the floor or the plan's fee, or above the withdrawable.
     async fn aster_withdrawal(
         &self,
         move_id: MoveId,
@@ -1143,13 +1042,11 @@ impl MoveRun<'_> {
             // Signed once: that withdrawal, never another.
             let fee = max_fee.map_or(U256::ZERO, Amount::get);
             let signed = out.get().checked_add(fee).filter(|signed| *signed <= amount);
-            if signed.is_none_or(|signed| amount - signed >= ASTER_PAYOUT_STEP) {
+            if signed.is_none_or(|signed| amount - signed >= aster_withdrawal_step()) {
                 return Err(changed(details::MOVE_PLAN).into());
             }
             return Ok(Ok((out.get(), fee)));
         }
-        // No bridge priced: Aster's fee could not be checked against the plan, and nothing may
-        // carry what reached the wallet.
         if plan.fees.is_none() {
             return Ok(Err(BridgeUnavailable::ProviderUnavailable.as_str()));
         }
@@ -1157,16 +1054,13 @@ impl MoveRun<'_> {
         let Some(bsc) = chains.chains.iter().find(|chain| chain.chain_id == aster::CHAIN_ID) else {
             return Ok(Err("withdrawal_refused"));
         };
-        // Aster pays out at most eight decimals: the part less its fee, so floored, is what
-        // arrives, exactly.
         let fee = bsc.fee.get();
         let out = amount.saturating_sub(fee);
-        let out = out - out % ASTER_PAYOUT_STEP;
+        let out = out - out % aster_withdrawal_step();
         if out.is_zero() {
             return Ok(Err(BridgeUnavailable::BelowMinimum.as_str()));
         }
-        // Bridges deliver dollar stablecoins: what arrives, at most one destination unit a
-        // dollar, must still cover the part's floor.
+        // At most one destination unit per dollar arrives: it must cover the part's floor.
         let terms = self.terms();
         let units = relay::relay_endpoint(&terms.to, false)?.units;
         let decimals = deployments::ASTER.decimals.saturating_sub(units);
@@ -1183,9 +1077,8 @@ impl MoveRun<'_> {
         Ok(Ok((out, fee)))
     }
 
-    /// Moves `amount` from a Polymarket or GMX origin to the payer's wallet there, under the
-    /// move: a Polymarket withdrawal LaMarge relays, or GMX's own `transferOut` the sender sends.
-    /// What it credited once relayed or confirmed, zero when refused, failed or expired.
+    /// What a Polymarket or GMX origin credited to the payer's wallet; zero when refused, failed or
+    /// expired.
     async fn to_wallet(
         &self,
         move_id: MoveId,
@@ -1224,7 +1117,6 @@ impl MoveRun<'_> {
         }
     }
 
-    /// One pass of the Polymarket withdrawal `<move>.w` to the signer.
     async fn venue_withdrawal(&self, move_id: MoveId, amount: U256) -> Result<Moved> {
         let id = client_id(format!("{move_id}.w"))?;
         let withdrawal = super::WithdrawalRequest::new(
@@ -1237,17 +1129,7 @@ impl MoveRun<'_> {
         let state = match self.session.withdraw(&withdrawal).await {
             Ok(withdrawal) => withdrawal.state,
             Err(Error::WithdrawalRefused { .. }) => WithdrawalState::Refused,
-            Err(error)
-                if matches!(
-                    error.code(),
-                    Some(
-                        crate::error::ErrorCode::VenueRejected
-                            | crate::error::ErrorCode::WithdrawalExpired
-                    )
-                ) =>
-            {
-                WithdrawalState::Refused
-            }
+            Err(error) if super::withdraw::refusal(&error) => WithdrawalState::Refused,
             Err(error) => return Err(error),
         };
         Ok(match state {
@@ -1257,7 +1139,6 @@ impl MoveRun<'_> {
         })
     }
 
-    /// One pass of the GMX withdrawal `<move>.g`, the payer's `transferOut` to its own address.
     async fn gmx_withdrawal(&self, move_id: MoveId, amount: U256) -> Result<Moved> {
         let token = deployments::GMX.token;
         let id = client_id(format!("{move_id}.g"))?;
@@ -1275,10 +1156,7 @@ impl MoveRun<'_> {
         })
     }
 
-    /// A bridge for `leg` through `plan`'s providers in turn ([`MovePlan::bridge_providers`]): the
-    /// next only once the last answered it has no route (`unsupported`), so that nothing was
-    /// created through it, journalled first and never asked again. None for a move narrowed to
-    /// LaMarge's makers: nothing is asked for.
+    /// Tries the plan's providers in turn, the next only after `unsupported` (nothing created).
     async fn place(
         &self,
         move_id: MoveId,
@@ -1295,7 +1173,7 @@ impl MoveRun<'_> {
             if unrouted.as_ref().is_some_and(|known| known.contains(provider)) {
                 continue;
             }
-            // The first keeps the leg's own id, as before providers were tried in turn.
+            // The leg's own id first: earlier journals hold it.
             let id = if index == 0 {
                 leg.id.clone()
             } else {
@@ -1315,8 +1193,6 @@ impl MoveRun<'_> {
         Ok(last)
     }
 
-    /// A bridge `id` of `leg` through `provider`, a new attempt after one that ended with nothing
-    /// debited.
     async fn attempts(
         &self,
         move_id: MoveId,
@@ -1365,18 +1241,12 @@ impl MoveRun<'_> {
         Ok(Placed::Refused("bridge_failed".to_owned()))
     }
 
-    /// Reads bridge `id` until it is final, within the arrival timeout.
     async fn expired(&self, id: crate::types::BridgeId) -> Result<bool> {
         let deadline = Instant::now() + self.request.arrival_timeout;
-        loop {
-            if bridging::is_final(&self.session.bridges().get(id).await?.state) {
-                return Ok(true);
-            }
-            if Instant::now() >= deadline {
-                return Ok(false);
-            }
-            tokio::time::sleep(self.request.poll_interval).await;
-        }
+        let ended = || async {
+            Ok(bridging::is_final(&self.session.bridges().get(id).await?.state).then_some(()))
+        };
+        Ok(poll_until(deadline, self.request.poll_interval, ended).await?.is_some())
     }
 }
 

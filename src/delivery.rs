@@ -1,35 +1,38 @@
-//! Maker deliveries inside a venue: a fill delivered to a taker's account on Lighter or Aster is
-//! the maker's own transfer there, sent and reported by a [`VenueDeliverer`].
+//! Maker deliveries inside Lighter or Aster: the maker's own transfer, sent and reported by a
+//! [`VenueDeliverer`].
 //!
-//! Each transfer is persisted in the journal before it is sent and never signed again for the
-//! same fill: a lost answer resends the same bytes, which the venue executes once. Deliveries
-//! whose outcome stays unknown stop new ones, and [`VenueDeliverer::blocked`] tells the pool to
-//! stop taking fills.
+//! Each transfer is persisted before it is sent and never signed again for the same fill: a resend
+//! repeats the same bytes. Unknown outcomes stop new deliveries, and [`VenueDeliverer::blocked`]
+//! tells the pool to stop taking fills.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fmt,
     future::Future,
     sync::Arc,
+    time::Duration,
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
 
 use crate::{
-    Error, Quoter, Result,
+    Error, HttpExchange, HttpRequest, Quoter, Result,
     error::ErrorCode,
     flows::records,
     model::{Fill, FillRole, FillState, MakerLeg, PaymentLeg},
+    protocol::signing::{SigningKey, Verified},
     store::Journal,
+    transport::Clock,
     types::{FillId, VenueId},
 };
 
 /// Deliveries stuck this long stop the pool's quotes: a new fill could not be delivered.
 const STUCK: TimeDelta = TimeDelta::seconds(15);
 
-/// Where a deliverer reads the identity's fills and reports deliveries: a [`Quoter`], or a
-/// host's feed of the same fills.
+/// Where a deliverer reads fills and reports deliveries: a [`Quoter`], or a host's feed.
 pub trait FillSource: Send + Sync {
     /// The identity's open fills.
     fn fills(&self) -> impl Future<Output = Result<Vec<Fill>>> + Send;
@@ -102,7 +105,7 @@ pub trait DeliveryRecord: Clone + Serialize + DeserializeOwned + Send + Sync + '
 pub type Deliveries<D> = BTreeMap<String, D>;
 
 /// When an id's next try is due, with a growing wait.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct Retry {
     at: DateTime<Utc>,
     wait: TimeDelta,
@@ -119,15 +122,14 @@ impl Backoff {
     }
 }
 
-/// The record a deliverer keeps in its journal.
+/// The record a deliverer keeps in its journal; saved borrowed, loaded owned.
 #[derive(Serialize, Deserialize)]
 #[serde(bound = "D: DeliveryRecord")]
-struct Record<D> {
-    deliveries: Deliveries<D>,
+struct Record<'a, D: Clone> {
+    deliveries: Cow<'a, Deliveries<D>>,
 }
 
-/// What every venue's deliverer shares: its journal, its clock, report backoff and whether it
-/// still accepts new deliveries.
+/// What every venue's deliverer shares: journal, clock, report backoff and acceptance.
 pub struct DeliveryCore {
     venue: VenueId,
     send_margin: TimeDelta,
@@ -158,13 +160,13 @@ impl DeliveryCore {
 
     /// The persisted deliveries.
     pub async fn load<D: DeliveryRecord>(&self) -> Result<Deliveries<D>> {
-        let record = records::load::<Record<D>>(&self.journal, &self.key).await?;
-        Ok(record.map_or_else(Deliveries::new, |record| record.deliveries))
+        let record = records::load::<Record<'_, D>>(&self.journal, &self.key).await?;
+        Ok(record.map_or_else(Deliveries::new, |record| record.deliveries.into_owned()))
     }
 
     /// Persists `deliveries` whole: nothing is sent before this returns.
     pub async fn save<D: DeliveryRecord>(&self, deliveries: &Deliveries<D>) -> Result<()> {
-        let record = Record { deliveries: deliveries.clone() };
+        let record = Record { deliveries: Cow::Borrowed(deliveries) };
         records::save(&self.journal, &self.key, &record, false).await
     }
 
@@ -178,8 +180,8 @@ impl DeliveryCore {
         self.save(deliveries).await
     }
 
-    /// Whether `fill` still awaits a delivery report: its payment locked, its maker leg open or
-    /// abandoned unreported, before `report_by`.
+    /// Whether `fill` still awaits a report: payment locked, maker leg open or abandoned
+    /// unreported, before `report_by`.
     pub fn awaits(&self, fill: Option<&Fill>) -> bool {
         fill.is_some_and(|fill| {
             fill.payment_leg == PaymentLeg::Locked
@@ -188,8 +190,8 @@ impl DeliveryCore {
         })
     }
 
-    /// False while `id` waits for its next try in `backoff`; otherwise schedules the next one,
-    /// twice as far (250 ms doubling, at most 5 s).
+    /// False while `id` waits in `backoff`; else schedules the next try (250 ms doubling, at most 5
+    /// s).
     pub fn turn(&self, backoff: &mut Backoff, id: &str) -> bool {
         let now = self.now();
         let last = backoff.0.get(id).copied();
@@ -207,8 +209,7 @@ impl DeliveryCore {
         self.report_at.get(id).is_none_or(|retry| retry.at <= self.now())
     }
 
-    /// Reports `hash` as fill `id`'s delivery: `Reported` once LaMarge records it, `Failed` when
-    /// it never will, `None` to retry (less often while the venue does not show it final yet).
+    /// `Reported` once LaMarge records `hash`, `Failed` when it never will, `None` to retry.
     pub async fn report<S: FillSource>(
         &mut self,
         source: &S,
@@ -245,8 +246,7 @@ impl DeliveryCore {
     }
 }
 
-/// A venue's transfers for a [`VenueDeliverer`]: how it signs, sends and settles a fill's
-/// delivery there.
+/// How a venue signs, sends and settles a fill's delivery.
 pub trait DeliveryVenue: Send {
     /// What it persists for each fill.
     type Record: DeliveryRecord;
@@ -257,8 +257,7 @@ pub trait DeliveryVenue: Send {
     /// No transfer is first sent closer than this to the fill's `deliver_by`.
     fn send_margin(&self) -> TimeDelta;
 
-    /// Moves the persisted delivery of fill `id` forward; `Ok(false)` while its outcome on the
-    /// venue is unknown. `fill` is the fill as listed, if still listed.
+    /// Moves fill `id`'s delivery forward; `Ok(false)` while its outcome is unknown.
     fn settle<S: FillSource>(
         &mut self,
         core: &mut DeliveryCore,
@@ -268,8 +267,7 @@ pub trait DeliveryVenue: Send {
         deliveries: &mut Deliveries<Self::Record>,
     ) -> impl Future<Output = std::result::Result<bool, DeliveryError>> + Send;
 
-    /// Delivers fills of `due`, the earliest deadline first; `Ok(false)` while one's outcome on
-    /// the venue is unknown.
+    /// Delivers `due`, earliest deadline first; `Ok(false)` while an outcome is unknown.
     fn deliver<S: FillSource>(
         &mut self,
         core: &mut DeliveryCore,
@@ -279,9 +277,9 @@ pub trait DeliveryVenue: Send {
     ) -> impl Future<Output = std::result::Result<bool, DeliveryError>> + Send;
 }
 
-/// Delivers a maker identity's fills on one venue: settles persisted deliveries first, then,
-/// only once no outcome is unknown, delivers paid fills whose payment LaMarge verified, then
-/// accepts requested deliveries. Run it on every change of the fills; one pass at a time.
+/// Delivers a maker identity's fills on one venue: settles persisted deliveries, then, with no
+/// outcome unknown, delivers verified paid fills and accepts requested ones. One pass at a time, on
+/// every change of the fills.
 pub struct VenueDeliverer<V: DeliveryVenue> {
     venue: V,
     core: DeliveryCore,
@@ -297,8 +295,7 @@ impl<V: DeliveryVenue + fmt::Debug> fmt::Debug for VenueDeliverer<V> {
 }
 
 impl<V: DeliveryVenue> VenueDeliverer<V> {
-    /// A deliverer of `venue`'s transfers, its deliveries persisted in `journal` under
-    /// `deliveries:{venue}`: give each pool its own journal.
+    /// Deliveries persist in `journal` under `deliveries:{venue}`: give each pool its own journal.
     pub fn new(venue: V, journal: Journal) -> Self {
         let id = venue.venue();
         let core = DeliveryCore {
@@ -455,6 +452,38 @@ impl<V: DeliveryVenue> VenueDeliverer<V> {
         }
         Ok(true)
     }
+}
+
+/// Sends `request` to `venue`'s `path` within `timeout`: the answer's status, and its body when a
+/// JSON object.
+pub(crate) async fn exchange(
+    http: &dyn HttpExchange,
+    request: HttpRequest,
+    timeout: Duration,
+    venue: &str,
+    path: &str,
+) -> std::result::Result<(u16, Option<Map<String, Value>>), DeliveryError> {
+    let answer = tokio::time::timeout(timeout, http.send(request))
+        .await
+        .map_err(|_| DeliveryError::Venue(format!("{venue} {path}: timed out")))?
+        .map_err(|error| DeliveryError::Venue(format!("{venue} {path}: {error}")))?;
+    let status = answer.status();
+    let body = match serde_json::from_slice::<Value>(&answer.into_body()) {
+        Ok(Value::Object(body)) => Some(body),
+        _ => None,
+    };
+    Ok((status, body))
+}
+
+/// `verified` signed by `key` at `now`: `0x` and 130 hex digits.
+pub(crate) async fn sign_at(
+    key: &SigningKey,
+    verified: &Verified,
+    now: DateTime<Utc>,
+) -> std::result::Result<String, DeliveryError> {
+    let clock: Clock = Arc::new(move || now);
+    let signature = key.sign(verified, &clock).await?;
+    Ok(format!("0x{}", alloy_primitives::hex::encode(signature.as_bytes())))
 }
 
 #[cfg(test)]

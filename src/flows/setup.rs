@@ -26,9 +26,9 @@ const SUBMIT_ATTEMPTS: u32 = 3;
 /// How long a pending step is read before giving up on its confirmation.
 const CONFIRMATION_READS: u32 = 60;
 
-/// A wallet permit signature, saved before it is submitted; reused only for the same permit and
+/// A wallet permit signature, journalled before submission; reused only for the same permit and
 /// digest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct WalletPermitRecord {
     /// The server's permit id.
     id: Uuid,
@@ -60,12 +60,11 @@ struct PermitBody {
 }
 
 impl Session {
-    /// Links the session's own address on `venue` (no proof needed for the master address);
-    /// relinking the same address is harmless. Its setup steps follow
-    /// ([`set_up_venue`](Self::set_up_venue)).
+    /// Links the session's address on `venue`; relinking is harmless. Then run
+    /// [`set_up_venue`](Self::set_up_venue).
     ///
-    /// A venue this release does not pin fails with `Verification(Unsupported)` before any
-    /// request; an answer naming another venue or address with `Verification(Differs)`.
+    /// An unpinned venue fails with `Verification(Unsupported)` before any request; an answer
+    /// naming another venue or address with `Verification(Differs)`.
     pub async fn link_account(&self, venue: &VenueId) -> Result<LinkedAccount> {
         supported(venue)?;
         let address = self.address();
@@ -77,21 +76,14 @@ impl Session {
         Ok(linked)
     }
 
-    /// Completes the setup steps of the account linked on `venue` that are not done: each is
-    /// prepared, checked (a permit of the venue token to this environment's escrow, Aster's
-    /// agent approval for this environment's agent, Lighter's registration of this environment's
-    /// key on an account Lighter says the session owns), signed and submitted, then awaited
-    /// until the venue shows it. `steps` limits setup to those kinds; `None` runs every step.
-    ///
-    /// A submission the venue could not take (`VENUE_UNAVAILABLE`) is sent again up to three
-    /// times; Aster's approval refused as stale is prepared and signed once more. A step still
-    /// pending after two minutes, or not done, fails with [`Error::SetupIncomplete`]: run it
-    /// again later, a submitted step is not signed twice.
+    /// Completes the account's pending setup steps (`steps` limits the kinds): each prepared,
+    /// checked, signed, submitted, then awaited until the venue shows it. `VENUE_UNAVAILABLE` is
+    /// retried up to three times. A step still pending after two minutes, or not done, fails with
+    /// [`Error::SetupIncomplete`]: run again later; a submitted step is not signed twice.
     ///
     /// # Cancellation
     ///
-    /// Dropping the future is safe: a step already submitted shows as pending or done on the
-    /// next run, and an unsubmitted signature is discarded.
+    /// Safe: a submitted step shows pending or done on the next run.
     pub async fn set_up_venue(
         &self,
         venue: &VenueId,
@@ -148,12 +140,8 @@ impl Session {
         Ok(setup)
     }
 
-    /// Prepares `step` and, while it is required, checks, signs and submits it; returns its
-    /// status. A stale Aster approval is the only one prepared and signed again.
-    ///
-    /// Not journalled: a step the server took shows pending or done and is not prepared again,
-    /// and one it never took is prepared again as the same permit (the token's nonce), agent or
-    /// key, whose effect a second signature does not change.
+    /// Prepares `step` and, while required, checks, signs and submits it. Not journalled: signing
+    /// the same permit, agent or key again changes nothing.
     pub(super) async fn run_step(
         &self,
         venue: &VenueId,
@@ -234,7 +222,6 @@ impl Session {
             .ok_or_else(|| differs(details::SETUP_STEP).into())
     }
 
-    /// For Lighter's key registration, the owner of `account` as Lighter's public API answers.
     async fn lighter_owners(
         &self,
         step: &SetupStepKind,
@@ -254,18 +241,15 @@ impl Session {
         if setup.address == self.address() { Ok(()) } else { Err(differs(details::OWNER).into()) }
     }
 
-    /// Authorizes the escrow on `venue` to spend the session address's wallet tokens: the
-    /// token's unlimited permit to this environment's escrow, checked, signed and submitted.
-    /// Nothing is signed when it is already authorized or pending.
+    /// Signs and submits the token's unlimited permit to this environment's escrow, unless already
+    /// authorized or pending. The signature is journalled and resubmitted by a rerun.
     ///
-    /// The signature is saved before it is submitted; a rerun after an unanswered submission
-    /// sends the saved signature again for the same permit.
-    /// A venue without wallet funding fails with `Verification(Unsupported)` before any request;
-    /// a submission the server neither authorizes nor queues with [`Error::SetupIncomplete`].
+    /// An unsupported venue fails with `Verification(Unsupported)` before any request; a submission
+    /// neither authorized nor queued with [`Error::SetupIncomplete`].
     ///
     /// # Cancellation
     ///
-    /// Dropping the future is safe: a saved signature is submitted by the next run.
+    /// Safe: a saved signature is submitted by the next run.
     pub async fn authorize_wallet(&self, venue: &VenueId) -> Result<WalletPermission> {
         let span = tracing::info_span!("lamarge.authorize_wallet", venue = %venue);
         self.authorize(venue).instrument(span).await
@@ -336,7 +320,7 @@ fn lighter_index(balances: &[Balance]) -> Option<u64> {
         .and_then(|index| index.parse().ok())
 }
 
-/// Whether Aster refused an agent approval as stale: it says so only in its message.
+/// Aster says an approval is stale only in its message.
 fn stale(error: &Error) -> bool {
     error.api().is_some_and(|api| {
         let message = api.message().to_ascii_lowercase();

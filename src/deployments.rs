@@ -1,8 +1,7 @@
 //! Pinned deployments: chains, tokens, escrows and signing domains per environment.
 //!
-//! Copied from `sdk-ts/src/protocol/{protocol,deployments}.ts`; `tests/vectors/pins.json`, generated
-//! from the TypeScript objects, must equal these tables (unit test below). A new deployment
-//! changes both SDKs together. The public items are re-exported by [`crate::protocol`].
+//! Copied from `sdk-ts/src/protocol/{protocol,deployments}.ts`; `tests/vectors/pins.json` must
+//! equal these tables. Re-exported by [`crate::protocol`].
 
 use alloy_primitives::{Address, U256, address};
 
@@ -18,8 +17,7 @@ pub struct PermitDomain {
     pub version: &'static str,
 }
 
-/// A venue's settlement chain: the escrow chain of an escrow venue, the signing chain of a venue
-/// settled inside itself.
+/// A venue's settlement chain: an escrow venue's escrow chain, else its signing chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Chain {
@@ -31,8 +29,7 @@ pub struct Chain {
     pub decimals: u8,
     /// The token's permit domain, if it has one.
     pub permit: Option<PermitDomain>,
-    /// What a wallet delivery pays on this chain, of `decimals` too; none on a venue settled
-    /// inside itself.
+    /// What a wallet delivery pays on this chain; none on a venue settled inside itself.
     pub wallet_token: Option<Address>,
 }
 
@@ -85,8 +82,7 @@ pub(crate) const ASTER: Chain = Chain {
     wallet_token: None,
 };
 
-/// Each venue's pinned chain, token, decimals and permit domain. A venue the API enables but
-/// that is not pinned here is not traded.
+/// Each venue's pinned chain, token, decimals and permit domain. An unpinned venue is not traded.
 pub const CHAINS: [(VenueId, Chain); 5] = [
     (VenueId::Hyperliquid, HYPERLIQUID),
     (VenueId::Polymarket, POLYMARKET),
@@ -124,8 +120,7 @@ pub struct Escrow {
     pub environment: EscrowEnvironment,
 }
 
-/// The active escrows, one per environment and escrow chain. Retired proxies are not pinned:
-/// nothing new is signed for them.
+/// The active escrows, one per environment and chain. Nothing new is signed for retired proxies.
 pub const ESCROWS: [Escrow; 6] = [
     Escrow { chain_id: 999, address: ESCROW, environment: EscrowEnvironment::Production },
     Escrow { chain_id: 137, address: ESCROW, environment: EscrowEnvironment::Production },
@@ -151,8 +146,7 @@ pub const ESCROWS: [Escrow; 6] = [
     },
 ];
 
-/// Production's escrow proxy, the same address on HyperEVM and Polygon. A deployment's escrows
-/// are those [`ESCROWS`] pins for its environment.
+/// Production's escrow proxy, the same address on HyperEVM and Polygon.
 pub const ESCROW: Address = address!("3100b7b49c0f9631c6af25877b5a4e13a47afad6");
 
 /// The pinned escrow of `environment` on `chain_id`.
@@ -183,9 +177,8 @@ pub struct VenueDomain {
     pub address: Address,
 }
 
-/// Signing domains of venues without escrow: Lighter's L2 chain id and zkLighter contract, BSC
-/// and Aster's vault. Quote sets of inventory held there are signed in them; nothing is ever sent
-/// to them.
+/// Signing domains of venues without escrow (Lighter's L2, Aster's vault on BSC): quote sets of
+/// inventory held there are signed in them; nothing is sent to them.
 pub const VENUE_DOMAINS: [VenueDomain; 2] = [
     VenueDomain {
         venue: VenueId::Lighter,
@@ -199,20 +192,18 @@ pub const VENUE_DOMAINS: [VenueDomain; 2] = [
     },
 ];
 
-/// The contract a venue settled inside itself signs quote sets for, on its own chain, and nothing
-/// is ever sent to: Lighter's zkLighter contract, Aster's vault.
+/// The contract a venue settled inside itself signs quote sets for: zkLighter, Aster's vault.
 pub(crate) fn venue_contract(venue: &VenueId) -> Option<Address> {
     VENUE_DOMAINS.iter().find(|domain| domain.venue == *venue).map(|domain| domain.address)
 }
 
-/// The contract `venue`'s escrow requests name: its [`venue_contract`], else `environment`'s
-/// escrow on its chain.
+/// Its [`venue_contract`], else `environment`'s escrow on its chain.
 pub(crate) fn contract(venue: &VenueId, environment: EscrowEnvironment) -> Option<Address> {
     venue_contract(venue).or_else(|| escrow(chain(venue)?.id, environment))
 }
 
-/// What an environment registers on venues: registering another environment's slot replaces it,
-/// so environments use distinct Aster agent names and Lighter API key indexes.
+/// What an environment registers on venues; each environment needs its own, as registering one
+/// replaces another's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Slots {
@@ -265,22 +256,21 @@ pub(crate) const HYPERLIQUID_BRIDGE: Address = address!("20000000000000000000000
 pub(crate) const POLYMARKET_WITHDRAW_CONTRACT: Address =
     address!("dca4af75705dbb50f62437045aff9921947917d2");
 
-/// `value` rounded up to whole millionths of `venue`'s token: what the venue moves for it.
-/// `None` for an unknown venue or above `2^256 - 1`.
+/// `value` rounded up to whole millionths of `venue`'s token; `None` for an unknown venue or
+/// overflow.
 pub fn venue_units(value: U256, venue: &VenueId) -> Option<U256> {
     let step = chain(venue)?.step();
     let remainder = value % step;
     if remainder.is_zero() { Some(value) } else { value.checked_add(step - remainder) }
 }
 
-/// One millionth of `venue`'s token, in base units: venues carry six decimals at most. `None`
-/// for an unknown venue.
+/// One millionth of `venue`'s token in base units; `None` for an unknown venue.
 pub fn venue_step(venue: &VenueId) -> Option<U256> {
     chain(venue).map(Chain::step)
 }
 
-/// A venue's decimal token amount (`"12.5"`, six decimals at most) in base units of a token with
-/// `decimals`, exactly. `None` for any other text.
+/// A decimal amount (six decimals at most) in base units of a `decimals` token; `None` for other
+/// text.
 pub fn decimal_units(text: &str, decimals: u8) -> Option<U256> {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());

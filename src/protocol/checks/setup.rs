@@ -29,11 +29,9 @@ const APPROVAL_MILLIS: u64 = 365 * 86_400_000;
 /// The most addresses an agent may be used from.
 const MAX_ADDRESSES: usize = 8;
 
-/// Checks a prepared setup step of `venue` (`POST /v1/accounts/{venue}/setup/{step}`) for
-/// `owner`, the linked address that signs it, and returns what it signs: the step's one kind of
-/// request (`permit`, `agent`, `api_key`), for `owner`, on the venue it belongs to. A Lighter key
-/// registration names `lighter_account`, the linked account index, whose owner `owners` must
-/// show to be `owner`.
+/// Checks a prepared setup step (`POST /v1/accounts/{venue}/setup/{step}`) for `owner` and returns
+/// its one request. A Lighter key registration names `lighter_account`, which `owners` must show
+/// `owner` owns.
 pub(crate) fn check_setup_step(
     step: &SetupStep,
     venue: &VenueId,
@@ -77,8 +75,7 @@ pub(crate) fn check_setup_step(
     }
 }
 
-/// Checks that setup `step` asks its one kind of signature: a `permit`, Aster's agent approval
-/// (`agent`) or a Lighter API key registration (`api_key`).
+/// Checks that setup `step` asks its one kind of signature.
 pub fn check_setup_kind(
     step: &SetupStepKind,
     kind: &SignRequestKind,
@@ -92,9 +89,8 @@ pub fn check_setup_kind(
     if *kind == expected { Ok(()) } else { Err(differs(details::SETUP_KIND)) }
 }
 
-/// Checks the wallet permit a transfer from wallet funds asks for
-/// (`POST /v1/wallets/{venue}/permit`): the unlimited permit of `venue`'s token to `environment`'s
-/// escrow, by `owner`.
+/// Checks the wallet permit (`POST /v1/wallets/{venue}/permit`): unlimited, by `owner`, to
+/// `environment`'s escrow.
 pub(crate) fn check_wallet_permit(
     permit: &WalletPermit,
     venue: &VenueId,
@@ -112,8 +108,7 @@ pub(crate) fn check_wallet_permit(
     check_permit(&request.typed_data, venue, owner, environment, now)
 }
 
-/// An EIP-2612 permit in the pinned domain of `venue`'s token, by `owner`, of an unlimited
-/// allowance to `environment`'s escrow on that chain, its deadline within ten minutes.
+/// An unlimited EIP-2612 permit to `environment`'s escrow, its deadline within ten minutes.
 pub fn check_permit(
     raw: &Value,
     venue: &VenueId,
@@ -142,10 +137,8 @@ pub fn check_permit(
     Verified::typed(eip712::typed(permit, domain), parsed.digest, owner, not_after)
 }
 
-/// Aster's agent approval: `Message{msg}` at BSC's chain id approving `environment`'s LaMarge
-/// agent for `owner`, for a year, trading perps only (no spot, no withdrawal), from a few narrow
-/// public addresses if it lists any, under the prepared nonce (`reference`), within a minute of
-/// `now`.
+/// Aster's agent approval of `environment`'s agent: a year, perps trading only, a few narrow public
+/// addresses if any, the prepared nonce within a minute of `now`.
 pub fn check_aster_approval(
     raw: &Value,
     reference: &str,
@@ -263,9 +256,8 @@ fn public_ipv6(host: &str) -> bool {
         && first.is_some_and(|first| (0x2000..=0x3fff).contains(&first))
 }
 
-/// Lighter's own owner message registering `environment`'s LaMarge key index on `account` at
-/// the key's nonce (`reference`), exactly; `owners` must show Lighter's owner of `account` to be
-/// `owner`.
+/// Lighter's owner message registering `environment`'s key index on `account`, which `owners` must
+/// show `owner` owns.
 fn check_lighter_registration(
     message: &str,
     reference: &str,

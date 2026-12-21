@@ -32,7 +32,6 @@ fn check(value: &Value, venue: &str) -> Result<Verified, VerificationError> {
     check_at(value, venue, EscrowEnvironment::Production, 0)
 }
 
-/// `consents.test.ts` "a setup step asks the one kind of signature it is signed with".
 #[test]
 fn a_setup_step_asks_the_one_kind_of_signature_it_is_signed_with() {
     assert!(check(&fixtures::permit_step(), "hyperliquid").is_ok());
@@ -71,8 +70,6 @@ fn a_setup_step_asks_the_one_kind_of_signature_it_is_signed_with() {
     assert_eq!(check(&unmessaged, "lighter").unwrap_err().detail, details::MESSAGE);
 }
 
-/// `intents.test.ts` "only the unlimited permit for the pinned escrow is signed"; `wallet.test.ts`
-/// "a wallet permit cannot authorize another spender".
 #[test]
 fn only_the_unlimited_permit_to_the_environments_escrow_is_signed() {
     let verified = check(&fixtures::permit_step(), "hyperliquid").unwrap();
@@ -143,8 +140,6 @@ fn with(name: &str, value: &str) -> Vec<(&'static str, String)> {
     replaced(fixtures::approval_fields(), name, value)
 }
 
-/// `aster.test.ts` "an agent approval is LaMarge's, for this address, only moving margin to
-/// Spot, for a year".
 #[test]
 fn an_agent_approval_is_the_environments_for_this_address_for_a_year() {
     let verified = check(&fixtures::approval_step(), "aster").unwrap();
@@ -199,7 +194,6 @@ fn an_agent_approval_is_the_environments_for_this_address_for_a_year() {
     assert_eq!(development(&fixtures::approval_step()).unwrap_err().detail, details::AGENT);
 }
 
-/// `aster.test.ts` "an agent approval that lists addresses lists a few, narrow, public ones".
 #[test]
 fn listed_addresses_are_few_narrow_and_public() {
     let eight = ["203.0.113.7"; 8].join(",");
@@ -244,10 +238,6 @@ fn listed_addresses_are_few_narrow_and_public() {
     assert_eq!(check(&wide, "aster").unwrap_err().detail, details::AGENT_ADDRESSES);
 }
 
-/// `account.test.ts` "Lighter's key is registered by the owner's signature of Lighter's own
-/// message", "… at LaMarge's development index, never at another slot of the account, nor at
-/// the other environment's", "a Lighter account that Lighter says is someone else's gets no
-/// key registration".
 #[test]
 fn a_lighter_key_is_registered_by_lighters_own_message_on_the_owners_account() {
     let verified = check(&fixtures::registration_step(), "lighter").unwrap();

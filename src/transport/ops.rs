@@ -1,11 +1,11 @@
 //! The API operations the SDK calls, one `const Op` each.
 //!
-//! Conformance with `docs/api/api-reference/openapi.yaml`: every public `operationId` is mapped
-//! (in `ALL`), deferred or never wanted, exactly once; every `Op` matches its spec method, path
-//! and security, and is marked secret exactly when its answer can carry a secret.
+//! Every public `operationId` of `docs/api/api-reference/openapi.yaml` is mapped, deferred or
+//! unwanted exactly once; each `Op` matches its method, path and security, and is secret exactly
+//! when its answer can carry a secret.
 
 /// An API operation as the transport sends it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Op {
     /// The spec's `operationId`.
     pub(crate) id: &'static str,
@@ -13,11 +13,9 @@ pub(crate) struct Op {
     /// Path template with `{name}` placeholders, filled in order by `Call::segment`.
     pub(crate) path: &'static str,
     pub(crate) auth: AuthTier,
-    /// Whether a transient failure is retried: reads, and writes idempotent by a client id or by
-    /// content. Requests without such a key never retry.
+    /// Retried on transient failure: reads, and writes idempotent by a client id or content.
     pub(crate) retry: bool,
-    /// Whether the answer may hold a secret (a token, a fill's claim secret): decode errors then
-    /// keep no body text.
+    /// The answer may hold a secret: decode errors keep no body text.
     pub(crate) secret: bool,
     /// Non-2xx statuses whose body is the answer (only `/health`'s 503).
     pub(crate) answers: &'static [u16],
@@ -46,7 +44,6 @@ impl Op {
         Self::new(id, Method::Delete, path, auth)
     }
 
-    /// The same operation, retried: a write idempotent by a client id or by content.
     const fn retried(self) -> Self {
         Self { retry: true, ..self }
     }
@@ -63,7 +60,7 @@ impl Op {
 }
 
 /// HTTP methods the API uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Method {
     Get,
     Post,
@@ -152,8 +149,8 @@ ops! {
     GET_ESCROW = Op::get("getEscrow", "/v1/escrow", Session);
     DELETE_LINK = Op::delete("deleteLink", "/v1/accounts/{venue}", Session);
 
-    // Transfers, takes, fills, orders, withdrawals and credentials. A transfer is idempotent by
-    // its `client_transfer_id`, a withdrawal submission by its signed operation.
+    // Transfers are idempotent by `client_transfer_id`, withdrawal submissions by their signed
+    // operation.
     GET_ROUTE = Op::get("getRoute", "/v1/routes", Session);
     GET_TRANSFERS = Op::get("getTransfers", "/v1/transfers", Session);
     GET_TRANSFER = Op::get("getTransfer", "/v1/transfers/{id}", Session);
@@ -176,8 +173,7 @@ ops! {
         Session,
     )
     .retried();
-    /// The empty body fences exclusively: a replay would answer the first fence's success as
-    /// another client's.
+    /// Exclusive: a replay would answer the first fence's success as another client's.
     FENCE_TRANSFER_CONVERSION =
         Op::post("reportTransferConversion", "/v1/transfers/{id}/conversion", Session);
     REPORT_TRANSFER_CONVERSION = FENCE_TRANSFER_CONVERSION.retried();
@@ -214,8 +210,8 @@ ops! {
     ROTATE_CREDENTIAL =
         Op::post("postV1CredentialsIdRotate", "/v1/credentials/{id}/rotate", Session).secret();
 
-    // Sign-in, linking, venue setup and wallet permits. Auth and setup steps have no idempotency
-    // key; linking is idempotent by content, a permit submission by its `ref`.
+    // Linking is idempotent by content, a permit submission by its `ref`; auth and setup steps are
+    // not.
     AUTH_CHALLENGE = Op::post("postAuthChallenge", "/v1/auth/challenge", Public);
     AUTH_VERIFY = Op::post("postAuthVerify", "/v1/auth/verify", Public).secret();
     REVOKE_SESSION = Op::delete("deleteV1AuthSessionsId", "/v1/auth/sessions/{id}", Session);
@@ -224,10 +220,8 @@ ops! {
     PREPARE_WALLET_PERMIT = Op::post("postWalletPermit", "/v1/wallets/{venue}/permit", Session);
     SUBMIT_WALLET_PERMIT = PREPARE_WALLET_PERMIT.retried();
 
-    // Maker capital, closes and quote lines. Maker preparations are idempotent by
-    // `client_request_id`, submissions and publications by their preparation (an accepted one is
-    // answered again), a lease renewal by its identity; line preparations and close requests
-    // have no key.
+    // Maker preparations are idempotent by `client_request_id`, submissions and publications by
+    // their preparation, a lease by its identity; line preparations and closes are not.
     PREPARE_MAKER = Op::post("prepareMaker", "/v1/maker/{venue}/prepare", Session).retried();
     SUBMIT_MAKER_SIGNATURES =
         Op::post("submitMakerSignatures", "/v1/maker/preparations/{id}/signatures", Session)
@@ -250,10 +244,8 @@ ops! {
         Either,
     );
 
-    // Takes and withdrawals. A take is idempotent by its `client_take_id`, its signatures by the
-    // take, an Aster reissue by the held nonce (compare-and-set), a withdrawal submission by its
-    // signed operation; a withdrawal preparation has no key. Take answers carry fills, whose
-    // claim secret is a secret.
+    // Takes are idempotent by `client_take_id`, signatures by the take, an Aster reissue by its
+    // nonce, a withdrawal submission by its signed operation. Fills carry a claim secret.
     POST_TAKE = Op::post("postTake", "/v1/takes", Session).retried().secret();
     SUBMIT_TAKE_SIGNATURES =
         Op::post("postTakeSignatures", "/v1/takes/{id}/signatures", Session).retried().secret();
@@ -265,9 +257,8 @@ ops! {
     GET_WITHDRAWAL_CHAINS = Op::get("getWithdrawalChains", "/v1/withdrawals/chains", Session);
     SUBMIT_WITHDRAWAL = Op::post("postWithdrawal", "/v1/withdrawals", Session).retried();
 
-    // Moves and bridges. A move is idempotent by its `client_move_id`, its close by its terms, a
-    // bridge by its `client_bridge_id`, its signatures and transaction reports by content; a fence
-    // has no key.
+    // Idempotent: a move by `client_move_id`, its close by its terms, a bridge by
+    // `client_bridge_id`, signatures and reports by content; a fence is not.
     QUOTE_MOVE = Op::get("quoteMove", "/v1/moves/quote", Session);
     CREATE_MOVE = Op::post("createMove", "/v1/moves", Session).retried();
     GET_MOVE = Op::get("getMove", "/v1/moves/{id}", Session);
@@ -276,14 +267,13 @@ ops! {
     GET_BRIDGE = Op::get("getBridge", "/v1/bridges/{id}", Session);
     GET_BRIDGE_FUNDING = Op::get("getBridgeFunding", "/v1/bridges/{id}/funding", Session);
     SIGN_BRIDGE = Op::post("signBridge", "/v1/bridges/{id}/signatures", Session).retried();
-    /// The empty body fences exclusively: a replay would answer the first fence's success as
-    /// another client's.
+    /// Exclusive: a replay would answer the first fence's success as another client's.
     FENCE_BRIDGE =
         Op::post("reportBridgeTransaction", "/v1/bridges/{id}/transactions", Session);
     REPORT_BRIDGE_TRANSACTION = FENCE_BRIDGE.retried();
 
-    // Direct operations: a GMX withdrawal its owner sends itself. Idempotent by
-    // `client_operation_id`, reports by content; the empty report fences, never retried.
+    // Idempotent by `client_operation_id`, reports by content; the empty report fences, never
+    // retried.
     CREATE_DIRECT = Op::post("createDirectOperation", "/v1/direct", Session).retried();
     GET_DIRECT = Op::get("getDirectOperation", "/v1/direct/{id}", Session);
     GET_DIRECT_FUNDING = Op::get("getDirectFunding", "/v1/direct/{id}/funding", Session);

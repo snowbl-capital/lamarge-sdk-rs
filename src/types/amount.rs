@@ -10,10 +10,8 @@ use super::VenueId;
 /// The most digits a wire amount has: `2^256 - 1` has 78.
 const MAX_DIGITS: usize = 78;
 
-/// A token amount in base units (`"1000000"` is 1 USDC).
-///
-/// On the wire it is a decimal string (`^[0-9]{1,78}$`), never hex. Which token's units depends
-/// on the venue: see [`Amount::parse_venue`] and [`VenueId::decimals`].
+/// A token amount in base units (`"1000000"` is 1 USDC), a decimal string on the wire; see
+/// [`Amount::parse_venue`] and [`VenueId::decimals`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Amount(U256);
 
@@ -31,30 +29,22 @@ impl Amount {
         self.0
     }
 
-    /// Parses a decimal token amount (`"12.5"`) in `venue`'s token decimals.
+    /// Parses a decimal amount (`"12.5"`) in `venue`'s token decimals.
     ///
-    /// Fails for a venue this SDK version does not know, or a text [`Amount::parse_units`]
-    /// refuses.
+    /// Fails for an unknown venue or a text [`Amount::parse_units`] refuses.
     pub fn parse_venue(venue: &VenueId, decimal: &str) -> Result<Self, ParseAmountError> {
         let decimals = venue.decimals().ok_or(ParseAmountError(ParseAmountKind::UnknownVenue))?;
         Self::parse_units(decimal, decimals)
     }
 
-    /// Formats the amount as a decimal token amount in `venue`'s token decimals; `None` for a
-    /// venue this SDK version does not know.
+    /// Formats in `venue`'s token decimals; `None` for an unknown venue.
     pub fn format_venue(&self, venue: &VenueId) -> Option<String> {
         venue.decimals().map(|decimals| self.format_units(decimals))
     }
 
-    /// Parses a decimal token amount (`"12.5"`) with `decimals` decimals, exactly.
-    ///
-    /// Accepts `digits` or `digits.digits`; refuses more fractional digits than `decimals` and
-    /// values of `2^256` base units or more.
+    /// Parses `digits` or `digits.digits` with at most `decimals` fractional digits, below `2^256`.
     pub fn parse_units(decimal: &str, decimals: u8) -> Result<Self, ParseAmountError> {
-        let (whole, fraction) = match decimal.split_once('.') {
-            Some((whole, fraction)) => (whole, fraction),
-            None => (decimal, ""),
-        };
+        let (whole, fraction) = decimal.split_once('.').unwrap_or((decimal, ""));
         let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
         if !digits(whole) || (decimal.contains('.') && !digits(fraction)) {
             return Err(ParseAmountError(ParseAmountKind::Invalid));
@@ -73,8 +63,7 @@ impl Amount {
         Ok(Self(units))
     }
 
-    /// Formats the amount as a decimal token amount with `decimals` decimals, without trailing
-    /// fractional zeros (`1500000` with 6 decimals is `"1.5"`).
+    /// Formats with `decimals` decimals, no trailing zeros (`1500000`, 6: `"1.5"`).
     pub fn format_units(&self, decimals: u8) -> String {
         let digits = self.0.to_string();
         let decimals = usize::from(decimals);
@@ -128,21 +117,9 @@ impl fmt::Display for Amount {
     }
 }
 
-impl Serialize for Amount {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for Amount {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?.parse().map_err(de::Error::custom)
-    }
-}
+string_serde!(Amount);
 
 /// A signed token amount in base units (`"-20000"`), for balances that can be negative.
-///
-/// On the wire it is a decimal string (`^-?[0-9]{1,78}$`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct SignedAmount(I256);
 
@@ -160,8 +137,7 @@ impl SignedAmount {
         self.0
     }
 
-    /// Formats the amount as a signed decimal token amount with `decimals` decimals, without
-    /// trailing fractional zeros (`-1500000` with 6 decimals is `"-1.5"`).
+    /// Formats with `decimals` decimals, no trailing zeros (`-1500000`, 6: `"-1.5"`).
     pub fn format_units(&self, decimals: u8) -> String {
         let magnitude = Amount(self.0.unsigned_abs()).format_units(decimals);
         if self.0.is_negative() { format!("-{magnitude}") } else { magnitude }
@@ -190,17 +166,7 @@ impl fmt::Display for SignedAmount {
     }
 }
 
-impl Serialize for SignedAmount {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for SignedAmount {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?.parse().map_err(de::Error::custom)
-    }
-}
+string_serde!(SignedAmount);
 
 /// Why a text is not an amount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

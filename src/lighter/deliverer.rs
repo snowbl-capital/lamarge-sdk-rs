@@ -1,6 +1,5 @@
-//! The maker's Lighter deliveries: a fill delivered into a taker's Lighter account is the pool
-//! account's own transfer, signed by its API key (held by the host's [`LighterSigner`]) and by
-//! its owner's wallet for another owner's account.
+//! The maker's Lighter deliveries: the pool account's own transfer, signed by its API key and, to
+//! another owner's account, by its owner's wallet.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -22,7 +21,7 @@ use crate::{
     HostError, HttpExchange, HttpRequest,
     delivery::{
         Backoff, Deliveries, DeliveryCore, DeliveryError, DeliveryOutcome, DeliveryRecord,
-        DeliveryVenue, FillSource, Refused, VenueDeliverer,
+        DeliveryVenue, FillSource, Refused, VenueDeliverer, exchange, sign_at,
     },
     model::Fill,
     protocol::{
@@ -31,14 +30,12 @@ use crate::{
         poseidon,
         signing::SigningKey,
     },
-    transport::Clock,
     types::{Amount, FillId, VenueId},
 };
 
 /// Lighter's transaction type of a transfer.
 const TRANSFER: u64 = 12;
-/// Lighter's statuses: 0 failed, 1 pending, 2 executed, 3 final (minutes after 2); above 3,
-/// failed.
+/// Lighter's statuses: 0 failed, 1 pending, 2 executed, 3 final; above 3, failed.
 const FAILED: u64 = 0;
 const EXECUTED: u64 = 2;
 const FINAL: u64 = 3;
@@ -46,8 +43,7 @@ const FINAL: u64 = 3;
 const UNKNOWN_TRANSACTION: i64 = 21_500;
 /// The signer cannot expire a transfer at `deliver_by`; a late execution is the maker's loss.
 const SEND_MARGIN: TimeDelta = TimeDelta::seconds(60);
-/// A Standard Lighter account allows 60 requests a minute, reads and sends alike; this
-/// deliverer makes at most 50.
+/// Lighter allows a Standard account 60 requests a minute.
 const REQUESTS_PER_MINUTE: usize = 50;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -69,8 +65,7 @@ pub struct LighterConfig {
 }
 
 impl LighterConfig {
-    /// Account `account_index` on Lighter's mainnet, signed by API key `api_key_index`, paying
-    /// no transfer fee.
+    /// Account `account_index` on mainnet, API key `api_key_index`, no transfer fee accepted.
     pub fn new(account_index: u64, api_key_index: u8) -> Self {
         Self {
             api: "https://mainnet.zklighter.elliot.ai".to_owned(),
@@ -154,8 +149,7 @@ impl SignedLighterTransfer {
 pub type LighterSignerFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, HostError>> + Send + 'a>>;
 
-/// The pool account's API key, held by the host (Lighter's Go or WASM signer): the SDK never
-/// loads it or sees the key.
+/// The pool account's API key, held by the host; the SDK never sees it.
 pub trait LighterSigner: Send + Sync {
     /// A token authenticating the account's reads (`createAuthTokenWithExpiry`).
     fn auth_token(&self) -> LighterSignerFuture<'_, String>;
@@ -166,9 +160,8 @@ pub trait LighterSigner: Send + Sync {
     ) -> LighterSignerFuture<'_, SignedLighterTransfer>;
 }
 
-/// One fill's transfer, persisted before it is sent: `attempted` is set before each send, `sent`
-/// once Lighter knows it. `Refused`: its first send refused; `Dropped`: unsent, failed or
-/// expired. A refused or dropped nonce follows Lighter's count.
+/// One fill's transfer, persisted before it is sent. A refused or dropped nonce follows Lighter's
+/// count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LighterDelivery {
@@ -238,8 +231,7 @@ impl fmt::Debug for LighterVenue {
 pub type LighterDeliverer = VenueDeliverer<LighterVenue>;
 
 impl LighterVenue {
-    /// `signer` holds the pool account's API key; `owner`, its owner's key, signs each transfer
-    /// to another owner's account. Lighter is reached through `http`.
+    /// `signer` holds the pool's API key; `owner` signs transfers to another owner's account.
     pub fn new(
         config: LighterConfig,
         signer: impl LighterSigner + 'static,
@@ -280,7 +272,6 @@ impl LighterVenue {
         Ok(url)
     }
 
-    /// Lighter's JSON answer; an error unless it answered or does not know the transaction.
     async fn get(
         &mut self,
         now: DateTime<Utc>,
@@ -295,12 +286,8 @@ impl LighterVenue {
             headers.push(("authorization", token.to_owned()));
         }
         let request = HttpRequest { method: "GET", url: url.into(), headers, body: None };
-        let answer = tokio::time::timeout(READ_TIMEOUT, self.http.send(request))
-            .await
-            .map_err(|_| DeliveryError::Venue(format!("Lighter {path}: timed out")))?
-            .map_err(|error| DeliveryError::Venue(format!("Lighter {path}: {error}")))?;
-        let status = answer.status();
-        let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&answer.into_body()) else {
+        let (status, body) = exchange(&*self.http, request, READ_TIMEOUT, "Lighter", path).await?;
+        let Some(body) = body else {
             return Err(DeliveryError::Venue(format!("Lighter {path}: HTTP {status}")));
         };
         if !(200..300).contains(&status) && code(&body) != Some(UNKNOWN_TRANSACTION) {
@@ -310,8 +297,7 @@ impl LighterVenue {
         Ok(body)
     }
 
-    /// Lighter's status of a transaction; `None` only when Lighter answers that it does not know
-    /// it. Any other answer fails: the delivery stays pending.
+    /// Lighter's status of a transaction; `None` only when Lighter does not know it.
     pub async fn status(
         &mut self,
         now: DateTime<Utc>,
@@ -326,8 +312,8 @@ impl LighterVenue {
         }
     }
 
-    /// Signs `fill`'s transfer at `nonce`: the API key's signature, then the owner's of the
-    /// message Lighter requires for another owner's account, once checked against the transfer.
+    /// Signs `fill`'s transfer at `nonce` with the API key, then the owner signs Lighter's message
+    /// for another owner's account.
     #[allow(clippy::too_many_lines, reason = "the TypeScript sign(), step by step")]
     pub async fn sign(
         &mut self,
@@ -347,9 +333,7 @@ impl LighterVenue {
             .and_then(|to| to.parse().ok())
             .ok_or_else(not_lighter)?;
         let amount = u64::try_from(fill.amount_out.get()).map_err(|_| not_lighter())?;
-        // The sending account's fee, in base units, charged on top of the amount; Lighter
-        // refuses a transfer whose fee differs. Read with the account's token, as Lighter
-        // documents it.
+        // Lighter refuses a transfer whose fee differs from the account's.
         let token = self.signer.auth_token().await.map_err(|error| signer_failed(&error))?;
         let query = [
             ("account_index", self.config.account_index.to_string()),
@@ -389,15 +373,14 @@ impl LighterVenue {
         let Ok(Value::Object(mut info)) = serde_json::from_str::<Value>(&signed.tx_info) else {
             return Err(differs());
         };
-        // The owner signs only the message of the transfer the API key signed, for this fill.
         let mut probe = info.clone();
         probe.insert("L1Sig".to_owned(), Value::String(String::new()));
         let read =
             protocol::read_transfer_tx_info(&Value::Object(probe)).map_err(|_| differs())?.transfer;
         let transfer = poseidon::message_terms(&read);
         let message = lighter::transfer_message(&transfer, self.config.chain_id);
-        // The hash Lighter reports the transfer under is the one its key signed: another would
-        // leave the transfer's status unknown, and the fill delivered twice.
+        // Lighter reports the transfer under the hash its key signed; another would leave it
+        // unknown and the fill delivered twice.
         let hash = hex::encode(protocol::transfer_hash(&read, self.config.chain_id));
         let reported = signed.tx_hash.strip_prefix("0x").unwrap_or(&signed.tx_hash);
         let expected = signed.tx_type == TRANSFER
@@ -418,12 +401,7 @@ impl LighterVenue {
         }
         let verified =
             deliveries::lighter_transfer(&transfer, self.config.chain_id, self.owner.address());
-        let clock: Clock = Arc::new(move || now);
-        let signature = self.owner.sign(&verified, &clock).await?;
-        info.insert(
-            "L1Sig".to_owned(),
-            Value::String(format!("0x{}", hex::encode(signature.as_bytes()))),
-        );
+        info.insert("L1Sig".to_owned(), Value::String(sign_at(&self.owner, &verified, now).await?));
         Ok(LighterDelivery {
             fill_id: fill.id,
             tx_hash: signed.tx_hash,
@@ -441,8 +419,7 @@ impl LighterVenue {
         })
     }
 
-    /// Sends the persisted bytes; Lighter accepts a nonce once, so a resend after a crash
-    /// cannot pay twice.
+    /// Lighter accepts a nonce once: a resend after a crash cannot pay twice.
     async fn send(
         &mut self,
         now: DateTime<Utc>,
@@ -464,15 +441,9 @@ impl LighterVenue {
         ];
         let url = self.url("sendTx", &[])?.into();
         let request = HttpRequest { method: "POST", url, headers, body: Some(body) };
-        let answer = tokio::time::timeout(SEND_TIMEOUT, self.http.send(request))
-            .await
-            .map_err(|_| DeliveryError::Venue("Lighter sendTx: timed out".into()))?
-            .map_err(|error| DeliveryError::Venue(format!("Lighter sendTx: {error}")))?;
-        let status = answer.status();
-        let body = match serde_json::from_slice::<Value>(&answer.into_body()) {
-            Ok(Value::Object(body)) => body,
-            _ => Map::new(),
-        };
+        let (status, body) =
+            exchange(&*self.http, request, SEND_TIMEOUT, "Lighter", "sendTx").await?;
+        let body = body.unwrap_or_default();
         if code(&body) != Some(200) {
             if self.status(now, &delivery.tx_hash).await?.is_some() {
                 return Ok(());
@@ -481,8 +452,7 @@ impl LighterVenue {
                 Some(message) => format!("Lighter refused the transfer: {message}"),
                 None => format!("Lighter refused the transfer: HTTP {status}"),
             };
-            // An answered refusal is final; an overloaded or failing API may still take the
-            // bytes.
+            // Only an answered refusal is final.
             if (400..500).contains(&status) && status != 429 && code(&body).is_some() {
                 return Err(Refused(reason).into());
             }
@@ -496,8 +466,6 @@ impl LighterVenue {
         }
     }
 
-    /// Moves one delivery forward and records it; `Ok(false)` while its outcome on Lighter is
-    /// unknown.
     #[allow(clippy::too_many_lines, reason = "the TypeScript settle(), step by step")]
     async fn settle_one<S: FillSource>(
         &mut self,
@@ -510,8 +478,7 @@ impl LighterVenue {
         let id = delivery.fill_id;
         let key = id.to_string();
         if fill.is_none() && (delivery.attempted || delivery.sent) {
-            // Fills listed after a resync or a restart are the open ones: this one may have
-            // ended with this transfer, and the server's answer to the report tells.
+            // An unlisted fill may have ended with this transfer: the report's answer tells.
             if core.report_due(&key)
                 && let Some(outcome) = core.report(source, id, &delivery.tx_hash).await
             {
@@ -547,18 +514,14 @@ impl LighterVenue {
         }
         if status.is_none() && !delivery.sent {
             if fill.deliver_by.is_some_and(|by| by - now > SEND_MARGIN) {
-                // Recorded before the request: a lost answer never lets these bytes be dropped
-                // as unsent.
+                // Recorded before the request: a lost answer never drops these bytes as unsent.
                 let first = !delivery.attempted;
                 delivery.attempted = true;
                 core.record(deliveries, delivery.clone()).await?;
                 match self.send(now, &delivery).await {
                     Ok(()) => {}
-                    // Only a first send's refusal is final: after a lost answer, the earlier
-                    // send may still execute, and the resend's refusal says nothing of it.
+                    // Only a first send's refusal is final: an earlier send may still execute.
                     Err(DeliveryError::Refused(refused)) if first => {
-                        // Never executed: the fill is left to its refund rather than signed
-                        // again.
                         delivery.outcome = Some(DeliveryOutcome::Refused);
                         core.record(deliveries, delivery).await?;
                         tracing::warn!(fill = %id, %refused, "transfer refused");
@@ -589,8 +552,7 @@ impl LighterVenue {
             return Ok(true);
         }
         if status.is_none_or(|status| status < EXECUTED) {
-            // Unknown to Lighter, or not executed, past its own expiry: it can no longer
-            // execute.
+            // Past its expiry it can no longer execute.
             let expiry = i64::try_from(delivery.expires_at).unwrap_or(i64::MAX);
             if core.now().timestamp_millis() > expiry.saturating_add(60_000) {
                 delivery.outcome = Some(DeliveryOutcome::Dropped);
@@ -631,8 +593,7 @@ impl DeliveryVenue for LighterVenue {
         self.settle_one(core, source, delivery, fill, deliveries).await
     }
 
-    /// Signs at most one new fill, and only while no transfer is of unknown outcome: one
-    /// unresolved nonce at a time, never reused for another fill.
+    /// One unresolved nonce at a time, never reused for another fill.
     async fn deliver<S: FillSource>(
         &mut self,
         core: &mut DeliveryCore,
@@ -651,7 +612,6 @@ impl DeliveryVenue for LighterVenue {
             .get("nonce")
             .and_then(Value::as_u64)
             .ok_or_else(|| DeliveryError::Venue("Lighter answered no nonce".into()))?;
-        // Lighter's next nonce, or one past the last transfer it may know, whichever is higher.
         let known = deliveries
             .values()
             .filter(|delivery| {

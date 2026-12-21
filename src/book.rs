@@ -1,8 +1,6 @@
 //! Book math: sweeps, minimum takes, limits and slippage floors, as the server matches a take.
 //!
-//! Pure and deterministic: `now` is explicit, the fee comes from the book itself
-//! ([`Book::taker_fee_bps`]) and the taker's consent ([`SweepTerms::new`]), and every amount is
-//! computed exactly in base units, failing rather than wrapping on overflow.
+//! Pure and exact in base units: `now` is explicit, overflow fails.
 
 use std::collections::HashSet;
 
@@ -19,8 +17,7 @@ use crate::{
     types::{Amount, Bps, MaxParts, OrderId, VenueId},
 };
 
-/// The least a take delivers: `total` across its parts (a venue's minimum deposit) and `part`
-/// in each, fee deducted (a wallet's minimum).
+/// The least a take delivers: `total` across its parts, `part` in each, fee deducted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Floor {
@@ -60,8 +57,8 @@ impl Sweep {
     const NONE: Self = Self { out: Amount::ZERO, pay: Amount::ZERO, parts: 0 };
 }
 
-/// A book's executable endpoints: its smallest take and its take at capacity (or budget).
-/// Amounts between them can fall in minimum-fill gaps.
+/// A book's smallest take and its take at capacity (or budget); amounts between can fall in
+/// minimum-fill gaps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
@@ -75,11 +72,11 @@ pub struct Limits {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum BookError {
-    /// No quote can serve the request: the fee is above what it accepts, no price executes, or
-    /// none meets its minimum.
+    /// No quote serves the request: fee above the accepted one, no price executes, or no minimum
+    /// met.
     #[error("quote unavailable: {0}")]
     Unavailable(&'static str),
-    /// The book itself is unusable: a zero supply or receive, or amounts beyond `2^256 - 1`.
+    /// The book is unusable: a zero supply or receive, or amounts beyond `2^256 - 1`.
     #[error("invalid book: {0}")]
     Invalid(&'static str),
 }
@@ -100,7 +97,7 @@ const ZERO_PRICE: BookError = BookError::Invalid("zero supply or receive");
 const OVERFLOW: BookError = BookError::Invalid("amount beyond 2^256 - 1");
 const WHOLE_FEE: BookError = BookError::Invalid("a fee of the whole output");
 
-/// The terms a sweep follows, as the take or transfer request states them.
+/// The terms a sweep follows, as the take or transfer states them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepTerms {
     max_fee_bps: Option<Bps>,
@@ -110,8 +107,8 @@ pub struct SweepTerms {
 }
 
 impl SweepTerms {
-    /// Terms accepting the book's fee up to `max_fee_bps`, the same value as the request's;
-    /// `None` accepts no fee. Up to 8 parts, no floor, no own orders.
+    /// Accepts the book's fee up to `max_fee_bps` (`None`: no fee); up to 8 parts, no floor, no own
+    /// orders.
     pub fn new(max_fee_bps: Option<Bps>) -> Self {
         Self {
             max_fee_bps,
@@ -121,8 +118,7 @@ impl SweepTerms {
         }
     }
 
-    /// The most fills; a payment from a venue settled inside itself (Lighter, Aster) is always
-    /// one fill.
+    /// The most fills; a payment from Lighter or Aster is always one fill.
     #[must_use]
     pub fn max_parts(mut self, parts: MaxParts) -> Self {
         self.max_parts = parts;
@@ -195,7 +191,6 @@ impl<'a> Matcher<'a> {
             return Err(FEE_ABOVE_MAX);
         }
         let fee = fees::take_fee(&book.from, book.taker_fee_bps, terms.max_fee_bps);
-        // The server pays from a venue settled inside itself with one transfer: one fill.
         let max_parts =
             if deployments::is_venue_settled(&book.from) { 1 } else { terms.max_parts.get() };
         Ok(Self { book, terms, fee, max_parts, now })
@@ -212,7 +207,7 @@ impl<'a> Matcher<'a> {
         fees::fee_on(amount, self.fee.bps)
     }
 
-    /// What every level could take at once, fees included: an upper bound of useful payments.
+    /// An upper bound of useful payments: every level at once, fees included.
     fn budget(&self) -> Result<U256, BookError> {
         let max_fill = self.book.max_fill.get();
         self.levels().try_fold(U256::ZERO, |sum, level| {
@@ -223,12 +218,10 @@ impl<'a> Matcher<'a> {
         })
     }
 
-    /// Matches `amount` in book order as the server does: each part's price rounded up, its
-    /// output rounded down; a payment fee comes on top, a delivery fee out of the output.
-    /// Nothing executes below the floor. A level drawn to its capacity leaves room for a later
-    /// one when what it would leave is below every later `min_fill`: it gives up what that later
-    /// level's smallest part costs. That sweep is kept only when it pays more of `amount` and
-    /// delivers no less than the plain one.
+    /// Matches `amount` as the server does: price rounded up, output down; a payment fee on top, a
+    /// delivery fee out of the output; nothing below the floor. When a level drawn to capacity
+    /// would leave less than every later `min_fill`, a sweep giving up that later level's smallest
+    /// part is tried, and kept only if it pays more and delivers no less.
     fn sweep(&self, amount: U256) -> Result<Sweep, BookError> {
         let levels: Vec<Quote> = self.levels().map(Quote::of).collect::<Result<_, _>>()?;
         let plain = self.sweep_levels(&levels, amount, false)?;
@@ -300,9 +293,8 @@ impl<'a> Matcher<'a> {
         Ok(Some(Part { delivered, charged }))
     }
 
-    /// `part` of `quote` made smaller, when what it leaves of `left` no level of `later` takes
-    /// but giving up one of their smallest parts lets that level take more than was left, for
-    /// more output.
+    /// Shrinks `part` so that a later level can take its smallest part, when that pays more of
+    /// `left` for more output.
     fn leave_room(
         &self,
         later: &[Quote],
@@ -357,8 +349,7 @@ impl<'a> Matcher<'a> {
         Ok(Some(high))
     }
 
-    /// Whether what `swept` leaves of `amount` cannot buy one more part: an output unit, or the
-    /// per-part floor with its delivery fee added back, fee rounding included.
+    /// Whether what `swept` leaves of `amount` cannot buy one more part (fee rounding included).
     fn pays_all(&self, amount: U256, swept: &Sweep) -> Result<bool, BookError> {
         let mut best: Option<Quote> = None;
         for level in self.levels() {
@@ -396,9 +387,8 @@ impl<'a> Matcher<'a> {
 }
 
 impl Book {
-    /// What paying `amount` (in `from` base units) takes from this book now.
-    ///
-    /// A sweep that executes nothing (below the floor, no fillable level) has zero parts.
+    /// What paying `amount` (in `from` base units) takes from this book now; zero parts when
+    /// nothing executes.
     pub fn sweep(
         &self,
         amount: Amount,
@@ -417,9 +407,8 @@ impl Book {
         Ok(Matcher::new(self, terms, now)?.minimum_take()?.map(Amount::new))
     }
 
-    /// The smallest take and the take at capacity, or at `budget` (in `from` base units, after
-    /// withdrawal fees and reserves) if smaller; `None` if nothing executes within it. Reserves
-    /// nothing; ignores account funding.
+    /// The smallest take and the take at capacity, or at `budget` (`from` base units) if smaller;
+    /// `None` if nothing executes. Ignores account funding.
     pub fn limits(
         &self,
         budget: Option<Amount>,
@@ -439,8 +428,8 @@ impl Book {
         Ok(Some(Limits { minimum: matcher.sweep(least)?, maximum }))
     }
 
-    /// That this book pays all of `amount_in` but for rounding, for at least `min_out`, within
-    /// the accepted fee, above the floor: the reprice a transfer runs before money moves.
+    /// Whether this book pays all of `amount_in` but for rounding, for at least `min_out`, within
+    /// the fee, above the floor.
     pub fn check(
         &self,
         amount_in: Amount,
@@ -461,8 +450,7 @@ impl Book {
     }
 }
 
-/// The least output to accept for a quoted `amount_out` with `slippage`, rounded down; not a
-/// liquidity or delivery guarantee.
+/// The least output to accept for `amount_out` with `slippage`, rounded down; not a guarantee.
 pub fn slippage_minimum(amount_out: Amount, slippage: Bps) -> Amount {
     // ⌊a × (10 000 − s) / 10 000⌋ = a − ⌈a × s / 10 000⌉, computed without overflow; the
     // subtrahend is at most `a` since `s ≤ 10 000`.
@@ -471,9 +459,8 @@ pub fn slippage_minimum(amount_out: Amount, slippage: Bps) -> Amount {
     Amount::new(units - slipped)
 }
 
-/// The least a take to `to` delivers, as `GET /v1/venues` lists it: the venue's release minimum
-/// in all, or for a [`Destination::Wallet`] delivery the chain's wallet minimum in each part.
-/// Nothing for a venue the list lacks.
+/// The least a take to `to` delivers per `GET /v1/venues`: the venue's release minimum in all, or
+/// for a wallet delivery the chain's wallet minimum per part.
 pub fn delivery_floor(venues: &[Venue], to: &VenueId, destination: &Destination) -> Floor {
     let venue = venues.iter().find(|venue| venue.id == *to);
     if *destination == Destination::Wallet {

@@ -47,7 +47,6 @@ pub(crate) struct Inner {
     pub(crate) http_exchange: Option<Arc<dyn HttpExchange>>,
     /// The host's connector of the event WebSocket, if any.
     pub(crate) stream_connector: Option<Arc<dyn StreamConnector>>,
-    /// Deadline of each attempt: the HTTP client applies it itself, a host exchange through it.
     pub(crate) timeout: Duration,
     /// The user agent a host exchange sends.
     pub(crate) user_agent: String,
@@ -74,15 +73,12 @@ impl fmt::Debug for Inner {
     }
 }
 
-/// A source of bearer tokens, read at every attempt so a renewed session applies to requests
-/// already in flight.
+/// Read at every attempt, so a renewed session applies to requests in flight.
 pub(crate) trait BearerToken: Send + Sync {
-    /// The token to send now; an error stops the request before anything is sent (for example
-    /// a signed-out session).
+    /// An error stops the request before anything is sent.
     fn bearer(&self) -> Result<String>;
 
-    /// Wakes when the token is renewed or signed out, so live streams reconnect or end; `None`
-    /// for a token that never changes.
+    /// Wakes on renewal or sign-out; `None` for a fixed token.
     fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
         None
     }
@@ -125,6 +121,14 @@ impl<'a> Call<'a> {
     pub(crate) fn query(mut self, name: &'static str, value: impl fmt::Display) -> Self {
         self.query.push((name, value.to_string()));
         self
+    }
+
+    /// Adds `name=value` when `value` is set.
+    pub(crate) fn query_opt(self, name: &'static str, value: Option<impl fmt::Display>) -> Self {
+        match value {
+            Some(value) => self.query(name, value),
+            None => self,
+        }
     }
 
     /// Sets the JSON body, serialized once and resent unchanged on retries.
@@ -180,8 +184,8 @@ struct Answer {
 }
 
 impl Inner {
-    /// Sends `call`, retrying per the client's policy when the operation allows it, and decodes
-    /// a 2xx answer (or a status the operation lists as an answer) as `T`; a 204 decodes as `()`.
+    /// Sends `call` with retries when allowed, decoding a 2xx (or a listed status) as `T`; 204 as
+    /// `()`.
     pub(crate) async fn send<T: DeserializeOwned>(
         &self,
         call: Call<'_>,
@@ -233,8 +237,7 @@ impl Inner {
         .await
     }
 
-    /// One attempt: the request, then the answer read up to the cap. `Err` only for transport
-    /// failures (retryable), a refused bearer source or an oversized answer.
+    /// `Err` only for transport failures, a refused bearer source or an oversized answer.
     async fn attempt(&self, call: &Call<'_>, url: &str, auth: Auth<'_>) -> Result<Answer> {
         if let Some(exchange) = &self.http_exchange {
             return self.attempt_by(exchange.as_ref(), call, url, auth).await;
@@ -259,24 +262,13 @@ impl Inner {
             .get("x-request-id")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let span = tracing::Span::current();
-        span.record("http.response.status_code", status);
-        if let Some(id) = &request_id {
-            span.record("lamarge.request_id", id.as_str());
-        }
-        let retry_after = response
-            .headers()
-            .get(header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
+        record_answer(status, request_id.as_deref());
+        let retry_after = retry_after(
+            response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()),
+        );
         let body = read_capped(response).await.map_err(|error| match error {
             ReadError::Transport(error) => Error::Transport(TransportError::http(error)),
-            ReadError::TooLarge => Error::Decode(Box::new(DecodeError::too_large(
-                Some(status),
-                request_id.clone(),
-                MAX_ANSWER_BYTES,
-            ))),
+            ReadError::TooLarge => too_large(status, request_id.clone()),
         })?;
         Ok(Answer { status, request_id, retry_after, body })
     }
@@ -319,28 +311,16 @@ impl Inner {
             .map_err(|error| Error::Transport(TransportError::caller(error)))?;
         let status = answer.status();
         let request_id = answer.header_value("x-request-id").map(str::to_owned);
-        let span = tracing::Span::current();
-        span.record("http.response.status_code", status);
-        if let Some(id) = &request_id {
-            span.record("lamarge.request_id", id.as_str());
-        }
-        let retry_after = answer
-            .header_value("retry-after")
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(Duration::from_secs);
+        record_answer(status, request_id.as_deref());
+        let retry_after = retry_after(answer.header_value("retry-after"));
         let body = answer.into_body();
         if body.len() > MAX_ANSWER_BYTES {
-            return Err(Error::Decode(Box::new(DecodeError::too_large(
-                Some(status),
-                request_id,
-                MAX_ANSWER_BYTES,
-            ))));
+            return Err(too_large(status, request_id));
         }
         Ok(Answer { status, request_id, retry_after, body })
     }
 
-    /// GET on Lighter's public API (`path` with its query), within ten seconds, never retried;
-    /// any failure is an [`Error::VenueApi`].
+    /// GET on Lighter's public API, 10 s deadline, never retried; failures are [`Error::VenueApi`].
     pub(crate) async fn lighter_get<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T> {
         let url = format!("{}{path_and_query}", self.lighter_api);
         let body = match &self.lighter_reads {
@@ -394,6 +374,24 @@ impl Inner {
 }
 
 /// Decodes a 2xx answer (or one the operation lists) as `T`, any other as an [`ApiError`].
+/// Records an answer's status and request id on the request's span.
+fn record_answer(status: u16, request_id: Option<&str>) {
+    let span = tracing::Span::current();
+    span.record("http.response.status_code", status);
+    if let Some(id) = request_id {
+        span.record("lamarge.request_id", id);
+    }
+}
+
+/// A `Retry-After` of whole seconds.
+fn retry_after(value: Option<&str>) -> Option<Duration> {
+    value.and_then(|value| value.trim().parse::<u64>().ok()).map(Duration::from_secs)
+}
+
+fn too_large(status: u16, request_id: Option<String>) -> Error {
+    Error::Decode(Box::new(DecodeError::too_large(Some(status), request_id, MAX_ANSWER_BYTES)))
+}
+
 fn decode_answer<T: DeserializeOwned>(op: &Op, answer: Answer) -> Result<T> {
     let Answer { status, request_id, retry_after, body } = answer;
     if (200..300).contains(&status) || op.answers.contains(&status) {
@@ -411,11 +409,8 @@ fn decode_answer<T: DeserializeOwned>(op: &Op, answer: Answer) -> Result<T> {
     Err(Error::Api(Box::new(ApiError::from_answer(status, &body, request_id, retry_after))))
 }
 
-/// The wait before retrying after failed attempt `failed` (0 for the first), or `None` when
-/// `error` is not retryable or the server asks for a longer wait than the policy allows.
-///
-/// Without `Retry-After`: full jitter below `min(base · 2^failed, max)`, so clients that failed
-/// together come back apart.
+/// `None` when `error` is not retryable or `Retry-After` exceeds the policy. Otherwise full jitter
+/// below `min(base · 2^failed, max)`.
 fn retry_delay(policy: &RetryPolicy, failed: u32, error: &Error) -> Option<Duration> {
     if !error.is_retryable() {
         return None;

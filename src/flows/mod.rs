@@ -1,9 +1,7 @@
-//! Multi-step operations run by a `Session`: takes, transfers, withdrawals, venue setup and maker
-//! capital, with their request types. Each checks every server payload before signing. A signature
-//! whose second copy could move funds or an allowance twice (takes, transfers, withdrawals, maker
-//! capital, wallet permits) is journalled before it is submitted and reused for a matching
-//! request. Venue setup steps (setup permits included), closes and quote publications are not
-//! journalled and may sign again after an interruption: a second copy has no further effect.
+//! Multi-step operations run by a `Session`. Each checks every server payload before signing. A
+//! signature whose replay could move funds or an allowance twice is journalled before submission
+//! and reused for a matching request; setup steps, closes and quote publications are not, as a
+//! second copy has no further effect.
 
 use std::{future::Future, time::Duration};
 
@@ -14,15 +12,15 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{
-    Result, Session, deployments,
+    Result, SendStatus, Session, TransactionSender, deployments,
     model::{Balance, ToSignKind},
     protocol::{
-        checks::details::{self, changed, unsupported},
+        checks::details::{self, changed, differs, unsupported},
         lighter,
         signing::Verified,
     },
     transport::Inner,
-    types::{SignatureBytes, VenueId},
+    types::{ClientId, SignatureBytes, VenueId},
 };
 
 mod bridge;
@@ -75,9 +73,9 @@ struct Signatures<'a> {
     signatures: &'a [SignedItem],
 }
 
-/// Signatures saved before they are submitted, with the digests of the requests they sign and of
-/// the context they were checked in: submitted again only for the same requests and context.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Signatures with the digests of what they sign and the context they were checked in: resubmitted
+/// only for the same.
+#[derive(Debug, Serialize, Deserialize)]
 struct SignedRecord {
     digests: Vec<B256>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,6 +154,26 @@ fn canonical(value: &Value, out: &mut Vec<u8>) {
     }
 }
 
+/// A transaction asked of the sender, journalled before asking. `fenced`: this store holds the
+/// transaction's fence.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+struct Asked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hash: Option<B256>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsent: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fenced: bool,
+}
+
+/// What the sender knows of `id`; no sender or a failed lookup knows nothing.
+async fn status(sender: Option<&dyn TransactionSender>, id: &str) -> SendStatus {
+    match sender {
+        Some(sender) => sender.status(id).await.unwrap_or(SendStatus::Unknown),
+        None => SendStatus::Unknown,
+    }
+}
+
 /// Reads with `read` every `interval` until it answers `Some`; `None` once `deadline` passed.
 async fn poll_until<T, F>(
     deadline: Instant,
@@ -174,6 +192,11 @@ where
         }
         tokio::time::sleep(interval).await;
     }
+}
+
+/// The client id `text`; an invalid one is a change of the server's ids.
+fn client_id(text: impl Into<String>) -> Result<ClientId> {
+    ClientId::new(text).map_err(|_| differs(details::CLIENT_REQUEST_ID).into())
 }
 
 /// A venue this release pins; anything else is refused before any request.

@@ -112,7 +112,6 @@ fn refused(error: &Error) -> VerificationError {
     }
 }
 
-/// "a refund is signed only once the escrow its consent names confirms the payment lock".
 #[tokio::test]
 async fn a_refund_is_signed_only_once_its_escrow_confirms_the_lock() {
     let (harness, session) = refunder(ESCROW_HL).await;
@@ -162,7 +161,6 @@ async fn a_consent_naming_an_unpinned_escrow_signs_nothing() {
     assert_eq!(harness.flow_signatures(), 0);
 }
 
-/// "an escrow destination is never refunded by consent, and the escrow read is pinned".
 #[tokio::test]
 async fn an_escrow_destination_is_never_refunded_by_consent_and_the_read_is_pinned() {
     let harness = Harness::bare().await;

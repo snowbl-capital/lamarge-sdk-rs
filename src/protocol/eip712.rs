@@ -1,10 +1,8 @@
 //! Strict EIP-712 typed-data parsing and the signed `sol!` schemas.
 //!
-//! Every `typed_data` the server prepares is parsed against the schema the check expects: exact
-//! top-level, domain, type and message keys, exact field types and order, and integer, address
-//! and byte values of their declared width. What is signed is never the server's JSON but a
-//! payload rebuilt from the checked struct and a pinned domain ([`typed`]), whose digest must
-//! equal the server's.
+//! Server `typed_data` must match the expected schema exactly (keys, field types and order,
+//! value widths). What is signed is never the server's JSON but a payload rebuilt from the
+//! checked struct and a pinned domain ([`typed`]), whose digest must equal the server's.
 
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -37,7 +35,7 @@ mod schemas {
         }
 
         /// A maker's signed quotes for one order.
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct QuoteSet {
             address owner;
             bytes32 offerId;
@@ -81,7 +79,7 @@ mod schemas {
         }
 
         /// A taker's payment of every fill of a take, after an optional deposit.
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct PayTake {
             address payer;
             uint256 deposit;
@@ -89,7 +87,7 @@ mod schemas {
         }
 
         /// An account's authorization to close its orders (checked by LaMarge only).
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct CloseOrders {
             address account;
             bytes32[] orders;
@@ -98,7 +96,7 @@ mod schemas {
         }
 
         /// An EIP-2612 permit.
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct Permit {
             address owner;
             address spender;
@@ -108,7 +106,7 @@ mod schemas {
         }
 
         /// A Polymarket withdrawal.
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct Withdraw {
             address account;
             address token;
@@ -120,7 +118,7 @@ mod schemas {
         }
 
         /// A Polymarket operation: `data` hashes the operation the typed data's `op` names.
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct Op {
             bytes32 data;
             uint64 salt;
@@ -128,7 +126,7 @@ mod schemas {
         }
 
         /// An Aster request: a query string.
-        #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+        #[derive(Debug, serde::Serialize)]
         struct Message {
             string msg;
         }
@@ -137,21 +135,19 @@ mod schemas {
 
 pub(crate) use schemas::*;
 
-/// A primary type the SDK checks: its EIP-712 shape and how to read it from coerced values.
+/// A primary type the SDK checks.
 pub(crate) trait Schema: Sized {
-    /// The primary type's name.
     const PRIMARY: &'static str;
     /// Whether the domain names a `verifyingContract` (Polymarket operations do not).
     const CONTRACT: bool = true;
 
-    /// `encodeType` of the primary type: its fields, then the structs it references.
+    /// `encodeType` of the primary type.
     fn encode_type() -> Cow<'static, str>;
 
-    /// Reads the struct from the typed data's coerced message.
     fn decode(value: &DynSolValue) -> Option<Self>;
 }
 
-fn decode_sol<T: SolValue + From<<T::SolType as alloy_sol_types::SolType>::RustType>>(
+pub(crate) fn decode_sol<T: SolValue + From<<T::SolType as alloy_sol_types::SolType>::RustType>>(
     value: &DynSolValue,
 ) -> Option<T> {
     T::abi_decode(&value.abi_encode()).ok()
@@ -168,11 +164,13 @@ macro_rules! sol_schema {
             }
 
             fn decode(value: &DynSolValue) -> Option<Self> {
-                decode_sol(value)
+                $crate::protocol::eip712::decode_sol(value)
             }
         }
     )*};
 }
+
+pub(crate) use sol_schema;
 
 sol_schema!(
     QuoteSet: true,
@@ -186,10 +184,10 @@ sol_schema!(
 );
 
 /// A server `typed_data` read under its schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Parsed<T> {
     pub(crate) message: T,
-    /// The digest of the server's typed data, as the server and the venue compute it.
+    /// The digest of the server's typed data.
     pub(crate) digest: B256,
 }
 
@@ -207,8 +205,7 @@ pub(crate) fn parse_in<T: Schema>(
     if served == *domain { Ok(parsed) } else { Err(differs(details::DOMAIN)) }
 }
 
-/// Reads a Polymarket operation signed in `domain`: an [`Op`] whose typed data also carries the
-/// unsigned `op` its `data` hashes, returned for its own check.
+/// Reads a Polymarket [`Op`] signed in `domain`, with the unsigned `op` its `data` hashes.
 pub(crate) fn parse_operation<'a>(
     raw: &'a Value,
     domain: &Eip712Domain,
@@ -220,7 +217,6 @@ pub(crate) fn parse_operation<'a>(
     Ok((parsed, op.ok_or(differs(details::OP))?))
 }
 
-/// The parsed message, the served domain and, for an operation, its `op`.
 type Read<'a, T> = (Parsed<T>, Eip712Domain, Option<&'a Value>);
 
 fn parse_with<T: Schema>(raw: &Value, with_op: bool) -> Result<Read<'_, T>, VerificationError> {
@@ -304,8 +300,7 @@ fn raw_types(value: &Value) -> Option<Types<'_>> {
         .collect()
 }
 
-/// Whether `value` is of EIP-712 type `kind`: structs with exactly their fields, arrays of
-/// fitting items, and leaves of the declared width.
+/// Whether `value` is exactly of EIP-712 type `kind`.
 fn fits(types: &Types<'_>, kind: &str, value: &Value) -> bool {
     if let Some(item) = kind.strip_suffix("[]") {
         return value.as_array().is_some_and(|items| items.iter().all(|v| fits(types, item, v)));
@@ -363,16 +358,17 @@ pub(crate) fn address_text(text: &str) -> Option<Address> {
 fn unsigned(value: &Value) -> Option<U256> {
     match value {
         Value::Number(number) => number.as_u64().map(U256::from),
-        Value::String(text)
-            if (1..=78).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            U256::from_str_radix(text, 10).ok()
-        }
+        Value::String(text) => decimal(text),
         _ => None,
     }
 }
 
-/// An EIP-712 domain built from pinned values.
+/// 1 to 78 decimal digits.
+pub(crate) fn decimal(text: &str) -> Option<U256> {
+    let digits = (1..=78).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+    if digits { U256::from_str_radix(text, 10).ok() } else { None }
+}
+
 pub(crate) fn domain(
     name: &'static str,
     version: &'static str,
@@ -388,8 +384,7 @@ pub(crate) fn domain(
     )
 }
 
-/// The escrow's domain (`LaMarge`, version 1) on `chain_id`: a pinned escrow, or a venue's
-/// signing domain.
+/// The escrow's domain (`LaMarge`, version 1) on `chain_id`.
 pub fn lamarge_domain(chain_id: u64, contract: Address) -> Eip712Domain {
     domain("LaMarge", "1", chain_id, Some(contract))
 }
@@ -400,15 +395,13 @@ pub fn permit_domain(chain: &deployments::Chain) -> Option<Eip712Domain> {
     Some(domain(permit.name, permit.version, chain.id, Some(chain.token)))
 }
 
-/// `encodeType` of a struct `sol!` cannot name (its type or field names are no Rust identifiers):
-/// `primary(type name,…)`.
+/// `encodeType` of a struct whose names are not Rust identifiers, so `sol!` cannot declare it.
 pub(crate) fn custom_encode_type(primary: &str, fields: &[(&str, &str)]) -> Cow<'static, str> {
     let fields: Vec<String> = fields.iter().map(|(name, kind)| format!("{kind} {name}")).collect();
     Cow::Owned(format!("{primary}({})", fields.join(",")))
 }
 
-/// The payload a signer is given for such a struct: `message`, of `fields`, under the pinned
-/// `domain`, which names a contract.
+/// The payload a signer is given for such a struct, under the pinned `domain`.
 pub(crate) fn custom_typed(
     domain: Eip712Domain,
     primary: &str,

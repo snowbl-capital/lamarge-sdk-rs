@@ -1,5 +1,28 @@
 //! Value types shared by requests, responses and flows: amounts, prices, venues and ids.
 
+/// Serializes `$name` as its `Display` text, and deserializes it from a string by `FromStr`; the
+/// caller imports serde's `Serialize`, `Serializer`, `Deserialize`, `Deserializer` and `de`.
+macro_rules! string_serde {
+    (Serialize for $name:ty) => {
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+    };
+    (Deserialize for $name:ty) => {
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                String::deserialize(deserializer)?.parse().map_err(de::Error::custom)
+            }
+        }
+    };
+    ($name:ty) => {
+        string_serde!(Serialize for $name);
+        string_serde!(Deserialize for $name);
+    };
+}
+
 mod amount;
 mod ids;
 mod numeric;

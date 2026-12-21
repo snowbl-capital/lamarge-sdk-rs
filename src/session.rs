@@ -24,10 +24,7 @@ use crate::{
     types::{EscrowEnvironment, SessionId, SignatureBytes},
 };
 
-/// A session's bearer secret; wrap a saved one with [`From<String>`].
-///
-/// `Debug` shows `SessionToken(****)`; [`expose_secret`](Self::expose_secret) gives the token to
-/// store.
+/// A session's bearer secret; `Debug` redacts it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SessionToken(String);
@@ -85,7 +82,7 @@ impl SavedSession {
 }
 
 /// A sign-in challenge (`POST /v1/auth/challenge`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(crate) struct Challenge {
     message: String,
     nonce: String,
@@ -144,11 +141,8 @@ impl BearerToken for Credentials {
     }
 }
 
-/// A signed-in user: its signer, credentials and journal.
-///
-/// Cheap to clone; clones share the credentials, so a [`renew`](Self::renew) or
-/// [`sign_out`](Self::sign_out) applies to every clone, requests in flight and event streams
-/// included.
+/// A signed-in user. Clones share credentials: [`renew`](Self::renew) and
+/// [`sign_out`](Self::sign_out) apply to every clone, in-flight requests and streams included.
 #[derive(Clone)]
 pub struct Session {
     inner: Arc<SessionInner>,
@@ -167,8 +161,6 @@ struct SessionInner {
 }
 
 impl Session {
-    /// Signs in with `key`: the deployment check and the challenge are asked together, the
-    /// deployment decides first, then the challenge is checked, signed and verified.
     pub(crate) async fn sign_in(
         client: &Client,
         key: SigningKey,
@@ -241,13 +233,11 @@ impl Session {
         self.inner.credentials.get()
     }
 
-    /// Signs in again with the same checks, swaps token, session id and expiry as one value for
-    /// every clone, then revokes the previous session (best effort: a failed revocation is
-    /// logged, the old token then lasts until it expires).
+    /// Signs in again, swaps the credentials for every clone, then revokes the previous session
+    /// (best effort).
     ///
-    /// On failure the current credentials stay; a session issued for another environment is
-    /// revoked (best effort). A signed-out session fails with [`Error::SignedOut`] before any
-    /// request.
+    /// On failure the current credentials stay. A signed-out session fails with
+    /// [`Error::SignedOut`] before any request.
     pub async fn renew(&self) -> Result<()> {
         let _turn = self.inner.auth_change.lock().await;
         let previous = self.inner.credentials.get().ok_or(Error::SignedOut)?;
@@ -270,9 +260,8 @@ impl Session {
         Ok(())
     }
 
-    /// Revokes the session. Every clone is signed out before the revocation is sent: their
-    /// requests then fail with [`Error::SignedOut`] before anything is sent, also when the
-    /// revocation itself fails (the token then lasts until it expires). Repeats succeed.
+    /// Revokes the session, signing every clone out first, even if the revocation fails. Repeats
+    /// succeed.
     pub async fn sign_out(&self) -> Result<()> {
         let _turn = self.inner.auth_change.lock().await;
         let Some(current) = self.inner.credentials.replace(None) else { return Ok(()) };

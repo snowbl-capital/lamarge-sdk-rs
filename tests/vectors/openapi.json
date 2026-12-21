@@ -274,7 +274,7 @@
           "Market data"
         ],
         "summary": "Get the best route",
-        "description": "What takes would pay now on `to` for `amount_in` on `from`, reserving nothing: one take, or two through another venue when no direct take is possible (Lighter and Aster) or finds nothing, or when two pay at least 10 bps more and spend no less ([routes](/how-it-works#routes-through-another-venue)). Where the second take carries less than the first delivers, the first shrinks to fit; with `min_out`, a route under that price shrinks to the largest amount that meets it, rather than none. Takes are admitted as `POST /v1/takes` admits them, your own orders excluded, but without its access check and `limits.max_unpaid_takes`; no route goes through Lighter without a linked account and a known fee, nor through Polymarket where your account holds funds but can withdraw none. A refusal of paying from `from` or delivering on `to` is the answer; without a route, so is the first refusal met, of the direct take or of an intermediate venue, else `INSUFFICIENT_LIQUIDITY`.",
+        "description": "What takes would pay now on `to` for `amount_in` on `from`, reserving nothing: one take, or two through another venue when no direct take exists (Lighter and Aster) or finds nothing, or when two pay at least 10 bps more and spend no less ([routes](/how-it-works#routes-through-another-venue)). If the second take carries less than the first delivers, the first shrinks to fit; with `min_out`, a route below it shrinks to the largest amount that meets it. Takes are admitted as `POST /v1/takes` admits them, your own orders excluded, without its access check and `limits.max_unpaid_takes`. No route goes through Lighter without a linked account and a known fee, nor through Polymarket where your account holds funds it cannot withdraw. Errors: a refusal to pay from `from` or deliver on `to`; without a route, the first refusal met; else `INSUFFICIENT_LIQUIDITY`.",
         "operationId": "getRoute",
         "security": [
           {
@@ -1427,7 +1427,7 @@
             "session": []
           }
         ],
-        "description": "What LaMarge's makers fill now and what an external bridge would carry of the rest, at the floor rate `min_out / amount_in` ([moves](/how-it-works#moves-and-bridges)), against one bridge of the whole amount: under `mode`, the plan that delivers the most. A plan, not a reservation: each part is quoted again before signing. A refusal only LaMarge's part meets (no route, no liquidity, an Aster account without a deposit…) is `lamarge_unavailable`; the bridge's, `bridge_unavailable`. `modes` gives each mode's plan, what it delivers and when; `candidates`, every option the mode's plan ranked and why it took its own.",
+        "description": "What LaMarge's makers fill now at the floor rate `min_out / amount_in` and what an external bridge would carry of the rest ([moves](/how-it-works#moves-and-bridges)), against one bridge of the whole amount; under `mode`, the plan that delivers the most. Nothing is reserved: each part is quoted again before signing. `lamarge_unavailable` and `bridge_unavailable` say why a part is missing. `modes` gives each mode's plan; `candidates`, every option ranked and why the plan chose its own.",
         "parameters": [
           {
             "name": "from",
@@ -1531,7 +1531,7 @@
               "type": "string",
               "example": "relay"
             },
-            "description": "With `mode`: the bridge providers (`BridgeProvider`) the client can carry out, comma-separated; the plan takes no other, and names this server does not know are left out. `relay` when omitted, as for a client naming none. Beside them, the venue origins the client carries a Relay bridge from through the venue's own step, with `relay`: `relay_from_aster`, an Aster withdrawal to the payer's BSC wallet, then that wallet's deposit; `relay_from_lighter`, a Lighter transfer to Relay's account the payer signs and LaMarge's key sends. A client naming none is never planned a bridge from Aster or Lighter."
+            "description": "With `mode`: the bridge providers (`BridgeProvider`) the client can carry out, comma-separated; unknown names are ignored, `relay` when omitted. Beside `relay`, `relay_from_aster` (an Aster withdrawal to the payer's BSC wallet, then its deposit) and `relay_from_lighter` (a Lighter transfer to Relay's account, signed by the payer, sent by LaMarge's key) allow a bridge from that venue; without them none is planned."
           }
         ],
         "responses": {
@@ -1769,7 +1769,7 @@
             "session": []
           }
         ],
-        "description": "Quotes the external bridge (`provider`, Relay by default) for `amount_in` of the move, from a Hyperliquid or wallet origin or, with `from_wallet`, from the payer's wallet on the origin chain (after a withdrawal from Polymarket, GMX or, where LaMarge reads BSC, Aster, `origin_fee` naming that withdrawal's fee), or from a Lighter account by a transfer to Relay's account (`lighter`, `origin_fee` Lighter's fee), and returns its order to check and sign. What the move's bridges not `failed`, `expired` or `refunded` take from the origin, `origin_fee` included, stays within its `amount_in`. The same `client_bridge_id` and terms return the bridge.",
+        "description": "Quotes the external bridge (`provider`, Relay by default) for `amount_in` of the move and returns its order to check and sign. Origins: Hyperliquid or a wallet; with `from_wallet`, the payer's wallet after a withdrawal from Polymarket, GMX or Aster (where LaMarge reads BSC), `origin_fee` that withdrawal's fee; a Lighter account, by a transfer to Relay's account, `origin_fee` Lighter's fee. The move's bridges not `failed`, `expired` or `refunded`, `origin_fee` included, stay within its `amount_in`. The same `client_bridge_id` and terms return the bridge.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2016,7 +2016,7 @@
             "session": []
           }
         ],
-        "description": "From HyperCore: the payer's signatures of the order's nonce mapping and of the `SendAsset` to the provider's depository from the bridge's `source_dex`, as the SDK rebuilds them from the order. LaMarge registers the mapping, then relays the send as a withdrawal (`withdrawal_id`). From Lighter: `l1_signature`, the payer's `personal_sign` of `lighter.message`, the transfer to Relay's account whose memo is the order's id; LaMarge's key signs and sends it, again until Lighter shows it, never another for the bridge. Resubmitting the same signatures returns the bridge.",
+        "description": "From HyperCore: the payer's signatures of the order's nonce mapping and of the `SendAsset` to the provider's depository from the bridge's `source_dex`; LaMarge registers the mapping, then relays the send as a withdrawal (`withdrawal_id`). From Lighter: `l1_signature`, the payer's `personal_sign` of `lighter.message`, a transfer to Relay's account with the order's id as memo; LaMarge's key sends it until Lighter shows it, never another. The same signatures return the bridge.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2084,7 +2084,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "`STATE_CONFLICT`: the bridge is not a HyperCore or Lighter one awaiting signatures, its mapping is being registered (`Retry-After`), or the send is refused as a withdrawal would be (an earlier transfer unresolved or still being sent (`Retry-After`), margin short, nonce used); `FILL_IN_PROGRESS` with `reason` `withdrawal_unsigned`: another transfer signed at once from Hyperliquid awaits its signatures (`Retry-After`); `FILL_IN_PROGRESS` from Lighter while a payment or another bridge from the account may still spend LaMarge's key's nonce (`Retry-After`).",
+            "description": "`STATE_CONFLICT`: the bridge is not a HyperCore or Lighter one awaiting signatures, its mapping is being registered (`Retry-After`), or the send is refused as a withdrawal would be (an earlier transfer unresolved or being sent (`Retry-After`), margin short, nonce used). `FILL_IN_PROGRESS` (`Retry-After`): `reason` `withdrawal_unsigned`, another transfer signed at once from Hyperliquid awaits its signatures; from Lighter, a payment or another bridge may still spend LaMarge's key's nonce.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2138,7 +2138,7 @@
             "session": []
           }
         ],
-        "description": "A wallet-origin bridge. An empty body, before the deposit prompt, fences other tabs and devices; after a lost answer, never prompt again. Only the request that takes the fence succeeds: a second one is `STATE_CONFLICT` with reason `fenced`. Then report each broadcast deposit `tx_hash`, replacements included (at most eight). `unsent: true`, only while no hash is reported, states that the wallet refused before broadcasting: the bridge fails.",
+        "description": "A wallet-origin bridge. Before the deposit prompt, an empty body fences other tabs and devices; only the first succeeds, a second is `STATE_CONFLICT` with reason `fenced`. After a lost answer, never prompt again. Then report each broadcast deposit `tx_hash`, replacements included (at most eight). `unsent: true`, while no hash is reported, records that the wallet refused before broadcasting: the bridge fails.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2589,7 +2589,7 @@
           "Quotes"
         ],
         "summary": "Prepare quote lines",
-        "description": "Compiles a complete replacement of the identity's lines into one draft per live pool with stock and one cancellation per other quoted pool ([quote lines](/how-it-works#quote-lines)); publish them within five minutes. `VALIDATION_ERROR` for stock without a pool on its venue, under one token or its minimum fill, or without a sell price and a buy price elsewhere that can pay for it. `STATE_CONFLICT` while a pool of the identity moves capital, or unless each draft's pool is `live` under a current lease; each quote needs a linked, set-up account on its venue. At most 100 unpublished, unexpired drafts per identity, else `RATE_LIMITED`. Credential scope: `quote`, and `cancel` when it cancels.",
+        "description": "Compiles a complete replacement of the identity's lines into one draft per live pool with stock and one cancellation per other quoted pool ([quote lines](/how-it-works#quote-lines)); publish within five minutes. `VALIDATION_ERROR` for stock without a pool on its venue, under one token or its minimum fill, or without a sell price and a buy price elsewhere that can pay for it. `STATE_CONFLICT` while a pool of the identity moves capital, or unless each draft's pool is `live` under a current lease; each quote needs a linked, set-up account on its venue. `RATE_LIMITED` above 100 unpublished, unexpired drafts per identity. Credential scope: `quote`, and `cancel` when it cancels.",
         "operationId": "prepareQuoteLines",
         "security": [
           {
@@ -3405,7 +3405,7 @@
           "Escrow"
         ],
         "summary": "Prepare a withdrawal",
-        "description": "The `Withdrawal` your linked address signs, valid one hour, to release `amount` of an order's unlocked funds into your margin, or with `to_margin: false` into your wallet ([releasing capital](/how-it-works#releasing-capital)). `VALIDATION_ERROR` above the order's funds, under 1 token unless all of them, or for an available-balance release to margin below `release_minimum`. `STATE_CONFLICT` while a release of the order or a capital operation on it is pending, above what is free of reserved fills, for an unrecorded order under 1 token (the available balance excepted), or for another operator's order before its owner's exit has run.",
+        "description": "The `Withdrawal` your linked address signs, valid one hour, releasing `amount` of an order's unlocked funds into your margin, or with `to_margin: false` into your wallet ([releasing capital](/how-it-works#releasing-capital)). `VALIDATION_ERROR` above the order's funds, under 1 token unless all of them, or for an available-balance release to margin below `release_minimum`. `STATE_CONFLICT` while a release of or capital operation on the order is pending, above what reserved fills leave free, for an unrecorded order under 1 token (the available balance excepted), or for another operator's order before its owner's exit notice has run.",
         "operationId": "postEscrowWithdrawPrepare",
         "security": [
           {
@@ -3544,7 +3544,7 @@
           "Escrow"
         ],
         "summary": "Withdraw",
-        "description": "Relays the prepared terms, signed by the linked address, as `withdrawBySig`; LaMarge pays gas. The terms are rechecked as at preparation (a stale `dex` is `VALIDATION_ERROR`). A refused venue deposit stays in your available escrow balance. After a revert, or once the finalized chain is past its deadline, sign again. `STATE_CONFLICT` during a financial operation on the venue, while a release of the order is pending, at 10 pending releases per owner and chain, or for a nonce reused with other terms; the same terms return the same withdrawal.",
+        "description": "Relays the signed terms as `withdrawBySig`; LaMarge pays gas. Terms are rechecked as at preparation (a stale `dex` is `VALIDATION_ERROR`). A refused venue deposit stays in your available balance. After a revert, or once the finalized chain passes the deadline, sign again. `STATE_CONFLICT` during a financial operation on the venue, while a release of the order is pending, at 10 pending releases per owner and chain, or for a nonce reused with other terms; the same terms return the same withdrawal.",
         "operationId": "postEscrowWithdraw",
         "security": [
           {
@@ -3845,7 +3845,7 @@
         ],
         "operationId": "cancelTransfer",
         "summary": "Dismiss a transfer without a take",
-        "description": "Blocks the intent's take and prepared withdrawal; repeats answer 204. Refused with a take, a `queued`, `submitting` or `unknown` withdrawal, or a `prepared` or `pending` conversion; relayed funds stay put. A route's first transfer (with `then`) whose take is final can be dismissed: its continuations that neither took nor hold a withdrawal in flight, a reported GMX `transferOut` or GMX funds moved to the wallet are cancelled with it, and what it delivered stays on the intermediate venue. A transfer whose reported `transferOut` is not recorded yet is refused: report it, or its replacement. Ten minutes after it was reported, a dismissal reads the chain as a report would, a hash never reported again answered `unknown` from then; once that `transferOut` was `unknown` for a day, still unknown to the node, and every block since the transfer was created, read once more since it was first dismissed and on to the head, holds no replacement, the transfer is dismissed with `cancel_reason` `transfer_out_unknown` (never while its take runs): if that `transferOut` never mined, its funds are in the GMX Account. That read takes a minute's turn per transfer within LaMarge's budgets, a few dismissals when many blocks passed. A continuation with a recorded GMX `transferOut`, or paying from one (a replacement or successor of it), waits for its take: refused while a take of its route runs, and for a day after the `transferOut` was recorded unless its `to` venue is disabled. Dismissed then, it and every continuation paying from that `transferOut` end, those whose take paid none of it cancelled, its funds staying in the payer's wallet, as GMX margin: `left_in_wallet` on the transfer that sent it shows how much. LaMarge ends them itself once the day passed with no take running.",
+        "description": "Blocks the intent's take and prepared withdrawal; repeats answer 204. Refused with a take, a `queued`, `submitting` or `unknown` withdrawal, a `prepared` or `pending` conversion, or a reported `transferOut` not yet recorded (report it, or its replacement); relayed funds stay put. A route's first transfer (with `then`) whose take is final can be dismissed: its continuations that neither took nor hold a withdrawal in flight, a reported `transferOut` or GMX funds in the wallet are cancelled with it, and what it delivered stays on the intermediate venue. A continuation with a recorded GMX `transferOut`, or paying from one, is refused while a take of its route runs and for a day after recording, unless its `to` venue is disabled. Dismissed then, or by LaMarge once that day passed with no take running, it ends with every continuation paying from that `transferOut`, and `left_in_wallet` shows what stays in the payer's wallet as GMX margin. A `transferOut` `unknown` for a day, with no replacement in the blocks since the transfer was created, is dismissed with `cancel_reason` `transfer_out_unknown`; the blocks are read once more first, which can take a few dismissals a minute apart. If it never mined, the funds are in the GMX Account ([routes through another venue](/how-it-works#routes-through-another-venue)).",
         "security": [
           {
             "session": []
@@ -3870,7 +3870,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "`STATE_CONFLICT`; with `reason` `grouped_route`: an open grouped route holds it until it ends. A transfer whose reported `transferOut` is not recorded; a continuation holding GMX funds moved to the wallet while a take of its route runs, before its day ends, or once its takes spent them all.",
+            "description": "`STATE_CONFLICT`: `reason` `grouped_route`, an open grouped route holds it until it ends; a reported `transferOut` not yet recorded; or a continuation holding GMX funds in the wallet while a take of its route runs, before its day ends, or once its takes spent them all.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3889,7 +3889,7 @@
         ],
         "operationId": "prepareTransferConversion",
         "summary": "Prepare the transfer’s native-USDC conversion",
-        "description": "For a transfer with `conversion`: the payer's own Polygon transaction converting native USDC into its available pUSD, valid 30 minutes. Retries, and replacement transfers naming its `id`, return it, also after access is withdrawn; another is refused while it is unresolved: never prepare one to recover an unknown broadcast. Take once it is `ready`, which only the finalized escrow event sets.",
+        "description": "For a transfer with `conversion`: the payer's own Polygon transaction converting native USDC into its available pUSD, valid 30 minutes. Retries and replacement transfers naming its `id` return it, also after access is withdrawn; another is refused while it is unresolved, so never prepare one to recover an unknown broadcast. Take once it is `ready`, set only by the finalized escrow event.",
         "security": [
           {
             "session": []
@@ -4258,7 +4258,7 @@
         ],
         "operationId": "reportTransferOut",
         "summary": "Record this transfer's GMX transferOut",
-        "description": "For a route's continuation with `withdraw` `whole`: the payer's own `transferOut` of `amount_in` from its GMX Account to its address, recorded once its receipt is final; its funding plan then withdraws nothing ([routes through another venue](/how-it-works#routes-through-another-venue)). The transaction must be the payer's, to GMX's MultichainTransferRouter, with the plan's calldata, succeeded, and mined after the transfer was created; one per transfer, never another transfer's or a direct operation's. Repeats with the same hash answer the transfer. Until recorded, the last hash reported shows as the transfer's `transfer_out`. A hash another transfer of the payer reported, or another operation recorded, is refused. One the node still does not know ten minutes after it was first reported is looked for as replaced, at most once a minute within LaMarge's budgets, through the blocks since the transfer was created, each look reading on from the last: the payer's own `transferOut` of `amount_in`, whose USDC reached its address and that no other transfer or direct operation recorded or reported, is checked and recorded in its place, the reported hash still answering the transfer. The hash is `unknown` only once every block since the creation was read with none found. A continuation paying from an earlier `transferOut` records none.",
+        "description": "For a route's continuation with `withdraw` `whole`: records the payer's own `transferOut` of `amount_in` from its GMX Account to its address, sent to GMX's MultichainTransferRouter with the plan's calldata after the transfer was created, once its receipt is final; the funding plan then withdraws nothing ([routes through another venue](/how-it-works#routes-through-another-venue)). One per transfer: a hash another transfer or operation reported or recorded is refused; a repeat answers the transfer. Until recorded, the last hash reported shows as `transfer_out`. A hash the node still does not know ten minutes after its first report is looked for as replaced in the blocks since the transfer was created: the payer's matching `transferOut` is recorded in its place. It is `unknown` once every block was read with none found. A continuation paying from an earlier `transferOut` records none.",
         "security": [
           {
             "session": []
@@ -4317,7 +4317,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "`STATE_CONFLICT`: the transfer is cancelled, records another hash, or the transaction belongs to another operation; with `reason` `funds_arriving` and `Retry-After`, the transaction is not known or final yet, or its replacement is still being looked for: report it again; with `reason` `unknown_transaction`, the node has not known it for ten minutes and no replacement appears in the blocks since the transfer was created: it was dropped or replaced. Report the replacement's hash; if the wallet shows it dropped or cancelled, the GMX Account still holds the funds: send the `transferOut` again.",
+            "description": "`STATE_CONFLICT`: the transfer is cancelled or records another hash, or the transaction belongs to another operation. `reason` `funds_arriving` (with `Retry-After`): the transaction is not final yet, or its replacement is still being looked for; report it again. `reason` `unknown_transaction`: dropped or replaced; report the replacement's hash, or, if the wallet shows it dropped, send the `transferOut` again: the GMX Account still holds the funds.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4342,7 +4342,7 @@
         ],
         "operationId": "prepareGroupedRoute",
         "summary": "Prepare a grouped route",
-        "description": "For a route's first transfer whose take is prepared and unsigned, paid from Lighter or Aster through an escrow venue: creates the second transfer and prepares its take, reserving nothing, paid from the available balance the first delivers into, with no withdrawal ([grouped routes](/how-it-works#grouped-routes)). For Aster, the first take is signed by `commit_by`: with `reissue`, its request is left as is, to [issue again](/api-reference/takes/reissue-aster) right before signing it last; without it, its nonce is dated 20 seconds after `commit_by` and it is sent only from 55 seconds before that nonce. Idempotent while prepared: a repeat returns the same requests and deadline, whatever it asks. `STATE_CONFLICT` with `reason` `grouped_unavailable`: the route cannot be grouped now (not eligible, the book or the accounts on the intermediate venue do not carry it, too little time left, or aborted); with `grouped_route`: another request is preparing this route.",
+        "description": "For a route's first transfer whose take is prepared and unsigned, paid from Lighter or Aster through an escrow venue: creates the second transfer and prepares its take, reserving nothing, paid from the available balance the first delivers into ([grouped routes](/how-it-works#grouped-routes)). For Aster, the first take is signed by `commit_by`: with `reissue`, [issue its request again](/api-reference/takes/reissue-aster) and sign it last; without, its nonce is dated 20 seconds after `commit_by` and it is sent from 55 seconds before that nonce. A repeat while prepared returns the same requests and deadline. `STATE_CONFLICT` `reason` `grouped_unavailable`: the route cannot be grouped now (ineligible, not carried by the book or the intermediate accounts, too little time, or aborted); `grouped_route`: another request is preparing it.",
         "security": [
           {
             "session": []
@@ -4504,7 +4504,7 @@
           "Takes and fills"
         ],
         "summary": "Take at market",
-        "description": "Prepares up to `max_parts` fills in `PREPARED`, reserving nothing, paid under one `pay_take` from the payer's available balance and wallet on `from`, or in one fill from its Lighter or Aster account ([takes](/how-it-works#takes)); a transfer's take with its withdrawal prepared, not submitted, is signed at once with it ([paying from venue margin](/how-it-works#paying-from-venue-margin)). `PREFUNDING_REQUIRED` when the available balance and wallet fall short; signed at once, the wallet and the withdrawal; from Lighter or Aster, the account with its fee. `SETUP_REQUIRED` when a wallet deposit lacks the payer's `permit` step. `STATE_CONFLICT` while a maker preparation or an escrow withdrawal is open on `from`. From Lighter or Aster, `VALIDATION_ERROR` when the account backs a pool.",
+        "description": "Prepares up to `max_parts` fills in `PREPARED`, reserving nothing, paid under one `pay_take` from the payer's available balance and wallet on `from`, or in one fill from its Lighter or Aster account ([takes](/how-it-works#takes)). A transfer's take whose withdrawal is prepared, not submitted, is signed at once with it ([paying from venue margin](/how-it-works#paying-from-venue-margin)). `PREFUNDING_REQUIRED` when the funds fall short: the available balance and wallet; signed at once, also the withdrawal; from Lighter or Aster, the account with its fee. `SETUP_REQUIRED` when a wallet deposit lacks the payer's `permit` step. `STATE_CONFLICT` while a maker preparation or escrow withdrawal is open on `from`. `VALIDATION_ERROR` when the paying Lighter or Aster account backs a pool.",
         "operationId": "postTake",
         "security": [
           {
@@ -4566,7 +4566,7 @@
             }
           },
           "409": {
-            "description": "`PREFUNDING_REQUIRED`, `STALE_QUOTE`, `INSUFFICIENT_LIQUIDITY`, `SLIPPAGE`, `FILL_IN_PROGRESS` or `STATE_CONFLICT` (reason `no_deposit`: the Aster account it delivers to, or the Lighter account it pays from or delivers to, never received a deposit; reason `withdrawal_submitted`: the transfer's prepared withdrawal was submitted meanwhile, take again once it arrived). `FILL_IN_PROGRESS` with `reason` `too_many`: `limits.max_unpaid_takes` takes already await payment; `venue_payment`: the Lighter or Aster account pays another take, one at a time, retry after `Retry-After`; `withdrawal_unsigned`: another transfer signed at once from this venue awaits its signatures, retry after `Retry-After`. `STATE_CONFLICT` with `reason` `funds_changed`: another payment took the funds this take was sized on, retry after `Retry-After`.",
+            "description": "`PREFUNDING_REQUIRED`, `STALE_QUOTE`, `INSUFFICIENT_LIQUIDITY`, `SLIPPAGE`, `FILL_IN_PROGRESS` or `STATE_CONFLICT`. `STATE_CONFLICT` `reason`: `no_deposit`, the Aster account delivered to, or the Lighter account paying or delivered to, never received a deposit; `withdrawal_submitted`, the transfer's withdrawal was submitted meanwhile: take once it arrived; `funds_changed`, another payment took the funds: retry after `Retry-After`. `FILL_IN_PROGRESS` `reason`, retry after `Retry-After`: `too_many`, `limits.max_unpaid_takes` takes await payment; `venue_payment`, the Lighter or Aster account is paying another take; `withdrawal_unsigned`, another transfer signed at once from this venue awaits its signatures.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4673,7 +4673,7 @@
           "Takes and fills"
         ],
         "summary": "Submit take signatures",
-        "description": "The payer's signature, before `pay_by`: the `pay_take`, with the take id as `fill_id`, or, paid from Lighter or Aster, the `lighter_transfer` or `aster_transfer` signature; LaMarge sends that transfer once every maker accepted ([signing](/how-it-works#signing)). A take signed at once also carries its prepared withdrawal as a `margin_move` item without `fill_id` (`VALIDATION_ERROR` without it): LaMarge sends the withdrawal at once, then the payment once a chain read shows its funds in the wallet, with ten seconds left before `pay_by`, else the take expires unpaid; a refused withdrawal ends the take (`EXPIRED`, reason `the withdrawal was refused`). Once accepted, retries return the current fills.",
+        "description": "The payer's signature, before `pay_by`: the `pay_take`, with the take id as `fill_id`, or, paid from Lighter or Aster, the `lighter_transfer` or `aster_transfer`, which LaMarge sends once every maker accepted ([signing](/how-it-works#signing)). A take signed at once also carries its prepared withdrawal as a `margin_move` item without `fill_id` (`VALIDATION_ERROR` without it): LaMarge sends the withdrawal, then the payment once a chain read shows the funds in the wallet with ten seconds left before `pay_by`, else the take expires unpaid; a refused withdrawal ends the take (`EXPIRED`, reason `the withdrawal was refused`). Retries return the current fills.",
         "operationId": "postTakeSignatures",
         "security": [
           {
@@ -4737,7 +4737,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "`TAKE_EXPIRED`: `pay_by` passed (for a take signed at once, its last 30 seconds began) or a fill is no longer awaiting payment; take again. `STATE_CONFLICT` with `reason` `grouped_route`: an open grouped route holds it until it ends: commit or abort the route instead. For a take signed at once, `STATE_CONFLICT` also when another withdrawal on the venue is unresolved or the margin no longer covers the withdrawal, or with `reason` `funds_arriving` when an earlier withdrawal of the route is still arriving.",
+            "description": "`TAKE_EXPIRED`: `pay_by` passed (signed at once: its last 30 seconds began) or a fill no longer awaits payment; take again. `STATE_CONFLICT` `reason` `grouped_route`: an open grouped route holds it; commit or abort the route. Signed at once, also `STATE_CONFLICT` when another withdrawal on the venue is unresolved or the margin no longer covers the withdrawal, or with `reason` `funds_arriving` while an earlier withdrawal of the route is arriving.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4772,7 +4772,7 @@
         ],
         "operationId": "reissueAsterRequest",
         "summary": "Reissue an Aster request",
-        "description": "For an unsigned take paid from Aster (`aster_reissue`), right before the wallet signs: issues its `aster_transfer` request again with a nonce 55 seconds after now, so LaMarge sends it as soon as its signature is accepted. `nonce` is the nonce of the request you hold (the `nonce` field of its `msg`): `matched` true, the answer is the request issued now (or the same, when a later one already stands: that one is sent from 55 seconds before its nonce); `matched` false, nothing changed and the answer is the current request, to call again with. Deadlines never move. A route's first take while the route is prepared or once aborted; `STATE_CONFLICT` with `reason` `aster_request` for a signed take, or `grouped_route` for any other take a route holds; `TAKE_EXPIRED` after `pay_by` or the route's `commit_by`.",
+        "description": "For an unsigned take paid from Aster (`aster_reissue`), right before the wallet signs: issues its `aster_transfer` request again with a nonce 55 seconds after now, so it is sent as soon as its signature is accepted. `nonce` is the one in the `msg` you hold. `matched` true: the answer is the new request (or a later one already issued, sent from 55 seconds before its nonce); `matched` false: nothing changed, call again with the returned request. Deadlines never move. A route's first take only while the route is prepared or aborted. `STATE_CONFLICT` `reason` `aster_request`: the take is signed; `grouped_route`: a route holds the take. `TAKE_EXPIRED` after `pay_by` or the route's `commit_by`.",
         "security": [
           {
             "session": []
@@ -5048,7 +5048,7 @@
         ],
         "operationId": "submitDelivery",
         "summary": "Report an in-venue delivery",
-        "description": "Reports the venue transfer that delivers a fill on Lighter or Aster, with the maker's master session or a `quote` credential of the order's identity: a Lighter transaction hash, at least at status `settlement.delivery.min_status` of `/v1/info`, or an Aster `transferId` ([deliver on Lighter](/maker-quickstart#deliver-on-lighter), [on Aster](/maker-quickstart#deliver-on-aster)). Accepted while the payment is `LOCKED` and `maker_leg` is `NONE` or `ABANDONED`, before `report_by` and any refund consent; the operator then claims the payment. Exact retries return the fill.",
+        "description": "Reports the venue transfer delivering a fill on Lighter or Aster, with the maker's master session or a `quote` credential of the order's identity: a Lighter transaction hash, at least at `settlement.delivery.min_status` of `/v1/info`, or an Aster `transferId` ([deliver on Lighter](/maker-quickstart#deliver-on-lighter), [on Aster](/maker-quickstart#deliver-on-aster)). Accepted while the payment is `LOCKED` and `maker_leg` `NONE` or `ABANDONED`, before `report_by` and any refund consent; the operator then claims the payment. Exact retries return the fill.",
         "security": [
           {
             "session": []
@@ -5466,7 +5466,7 @@
             }
           },
           "409": {
-            "description": "`STATE_CONFLICT`, also once `move_id`'s move is closed; with `reason` `withdrawal_recorded`: the move already has an Aster withdrawal that was not refused, one per move (read it from the move and continue from it); with `reason` `gas_short`: a move's Aster withdrawal to BSC while the payer holds less BNB there than its bridge's approval and deposit need, nothing recorded; with `reason` `funds_arriving`: an earlier withdrawal of a route is still arriving, nothing more is withdrawn. `FILL_IN_PROGRESS` with `reason` `withdrawal_unsigned`: a transfer signed at once from this venue awaits its signatures (`Retry-After`).",
+            "description": "`STATE_CONFLICT`, also once `move_id`'s move is closed. `reason`: `withdrawal_recorded`, the move already has an unrefused Aster withdrawal: continue from it; `gas_short`, the payer lacks the BNB on BSC for the bridge's approval and deposit, nothing recorded; `funds_arriving`, an earlier withdrawal of the route is still arriving. `FILL_IN_PROGRESS` `reason` `withdrawal_unsigned`: a transfer signed at once from this venue awaits its signatures (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5895,7 +5895,7 @@
         ],
         "summary": "List live transfer receipts",
         "operationId": "getExplorerPendingTransfers",
-        "description": "Groups signed pending executions by persisted route or take before limiting, with the route's executions already proven; a route between its legs stays listed. Once none is in flight, a receipt with a proven execution appears in explorer history instead.",
+        "description": "Signed pending executions grouped by persisted route or take before limiting, with the route's proven executions; a route between its legs stays listed. Once none is in flight, the receipt moves to explorer history.",
         "security": [
           {},
           {
@@ -7033,7 +7033,7 @@
           "fast",
           "cheapest"
         ],
-        "description": "`fast` leaves out routes expected to take over five minutes, then takes the plan expected to deliver the most; `cheapest` takes the plan expected to deliver the most. Clients send `fast` by default; without a mode the plan is the one before modes: LaMarge first, Relay for the rest, nothing ranked."
+        "description": "`fast` leaves out routes expected to take over five minutes, then takes the plan expected to deliver the most; `cheapest` takes the plan expected to deliver the most. Without a mode: LaMarge first, Relay for the rest, nothing ranked."
       },
       "MovePlanSummary": {
         "description": "What a mode's plan delivers, in the destination token, and when; null when it delivers nothing.",
@@ -7221,7 +7221,7 @@
             ]
           },
           "candidates": {
-            "description": "With a mode, every option the plan ranked under it: LaMarge's makers with the best bridge of what they leave, then each provider's bridge of the whole amount, in the order of `BridgeProvider`. Each says what it is expected to deliver, what each party keeps, when and its path, or why the plan cannot take it; the plan's own is `chosen`. Null without a mode; servers before it leave it out.",
+            "description": "With a mode, every option the plan ranked: LaMarge's makers with the best bridge of the rest, then each provider's bridge of the whole amount, in `BridgeProvider` order. Each gives what it should deliver, what each party keeps, when and its path, or why it cannot be taken; the plan's own is `chosen`. Null without a mode.",
             "oneOf": [
               {
                 "type": "array",
@@ -7593,7 +7593,7 @@
       },
       "WithdrawalArrival": {
         "type": "object",
-        "description": "A move's Aster withdrawal followed to its own arrival in the payer's BSC wallet: the first USDT transfer from Aster's vault to the payer of exactly `amount`, mined after it was recorded, that no other withdrawal holds. Bridge only once it `arrived`; one `unseen` an hour after its relay will not be waited for: end the move. Its funds may still land in the payer's BSC wallet: LaMarge keeps reading for a day after the relay and marks it `arrived` with its `tx_hash`, and a move from that wallet carries them.",
+        "description": "A move's Aster withdrawal followed to the payer's BSC wallet: the first USDT transfer of exactly `amount` from Aster's vault to the payer, mined after it was recorded, that no other withdrawal holds. Bridge only once `arrived`. `unseen` an hour after the relay: end the move. LaMarge keeps reading for a day and marks it `arrived` with its `tx_hash` if the funds land; a move from that wallet carries them.",
         "required": [
           "state",
           "amount",
@@ -7792,7 +7792,7 @@
           },
           "origin_fee": {
             "$ref": "#/components/schemas/Amount",
-            "description": "With `from_wallet` from a venue origin: what the venue's withdrawal to that wallet cost on top of `amount_in`, in the origin token (Aster's fee to BSC); from Lighter, the transfer fee the client counted, which must be Lighter's now (`SLIPPAGE` otherwise), required from Lighter. The bridge's floor covers both, and both count against the move's `amount_in`. 0 when omitted."
+            "description": "With `from_wallet` from a venue: that venue's withdrawal fee to the wallet, on top of `amount_in`, in the origin token (Aster's fee to BSC). Required from Lighter: Lighter's current transfer fee (`SLIPPAGE` otherwise). The bridge's floor covers it, and it counts against the move's `amount_in`. 0 when omitted."
           }
         },
         "additionalProperties": false
@@ -7856,7 +7856,7 @@
               "failed",
               "expired"
             ],
-            "description": "`prepared`: quoted, nothing signed. `submitting`: signatures received or deposit prompt fenced. `pending`: the provider saw the deposit. `completed`, `refunded`: final. `stuck`: debited, the provider neither filled nor refunded on its own, or refunded without saying what or where; contact it with `request_id`; still followed, it can end `completed` or `refunded`. `failed`: nothing debited (mapping or send refused, send not recorded in time, every deposit reverted, or never sent); a wallet deposit that lands late moves it on (to `pending`, or straight to `completed`, `refunded` or `stuck`). `expired`: neither signed nor fenced by `expires_at`."
+            "description": "`prepared`: quoted, nothing signed. `submitting`: signatures received or deposit prompt fenced. `pending`: the provider saw the deposit. `completed`, `refunded`: final. `stuck`: debited, and the provider neither filled nor refunded, or refunded without saying what or where; contact it with `request_id`. Still followed, it can end `completed` or `refunded`. `failed`: nothing debited (refused, not recorded in time, every deposit reverted, or never sent); a wallet deposit landing late moves it on. `expired`: neither signed nor fenced by `expires_at`."
           },
           "from": {
             "$ref": "#/components/schemas/MoveEndpoint"
@@ -9811,7 +9811,7 @@
           "wallet",
           "venue"
         ],
-        "description": "Where the deposit, the added capital the available balance does not cover, comes from ([maker capital](/how-it-works#maker-capital)). `wallet`: the linked address on the escrow chain; `VALIDATION_ERROR` if it holds less than the deposit. `venue`: one `margin_move` of the whole deposit to the linked address, `VALIDATION_ERROR` on GMX; the funding goes once that address holds the deposit, and fails if it does not within 10 minutes of the move."
+        "description": "Where the deposit, the added capital the available balance does not cover, comes from ([maker capital](/how-it-works#maker-capital)). `wallet`: the linked address on the escrow chain; `VALIDATION_ERROR` if it holds less. `venue`: one `margin_move` of the whole deposit to the linked address (`VALIDATION_ERROR` on GMX); the funding proceeds once the address holds it, and fails if not within 10 minutes of the move."
       },
       "MakerInput": {
         "type": "object",
@@ -10711,7 +10711,7 @@
             "enum": [
               "whole"
             ],
-            "description": "A route's continuation from GMX margin only (with `previous_transfer_id`): its take pays from the GMX Account the first take delivered into, never from the payer's wallet, the account's free margin. Its funding plan withdraws all of `amount_in` by the payer's `transferOut`, whatever the wallet holds, then nothing once that transaction is [recorded](/api-reference/transfers/report-transfer-out). Not for a continuation of a route kept in escrow, which pays from the available balance. Without it, as for a direct transfer from GMX, the plan withdraws only what the wallet and available balance lack."
+            "description": "A route's continuation from GMX only (with `previous_transfer_id`): its take pays from the GMX Account the first take delivered into, never from the payer's wallet, the account's free margin. The funding plan withdraws all of `amount_in` by the payer's `transferOut`, then nothing once it is [recorded](/api-reference/transfers/report-transfer-out). Without it, as for a direct transfer from GMX, the plan withdraws only what the wallet and available balance lack. A continuation of a route kept in escrow pays from the available balance."
           }
         },
         "additionalProperties": false
@@ -10742,7 +10742,7 @@
           },
           "min_out": {
             "$ref": "#/components/schemas/Amount",
-            "description": "Least the route accepts on `to` for that `amount_in`. A continuation paying another amount sends its own `min_out`: the SDK scales this one to that amount, rounded down; a raw API caller sets it. A grouped route's preparation scales it to the second take's payment."
+            "description": "Least the route accepts on `to` for that `amount_in`. A continuation paying another amount sends its own `min_out`, this one scaled to that amount, rounded down; a grouped route's preparation scales it to the second take's payment."
           },
           "max_fee_bps": {
             "$ref": "#/components/schemas/FeeBps",
@@ -10929,7 +10929,7 @@
             "description": "With `withdraw` `whole`, the payer's `transferOut` recorded for it; null until then."
           },
           "transfer_out": {
-            "description": "The last `transferOut` hash reported and not recorded yet: `unconfirmed` while its receipt is not final, or its replacement is still being looked for through the blocks since the transfer was created; `unknown` once they were all read with none found, dropped or replaced (report the replacement, or send another once the wallet shows it dropped); `replaced` once its replacement, `replaced_by`, is recorded. Null otherwise.",
+            "description": "The last `transferOut` hash reported and not yet recorded: `unconfirmed` until its receipt is final or while its replacement is looked for; `unknown` once no replacement was found (report the replacement, or send another once the wallet shows it dropped); `replaced` once its replacement, `replaced_by`, is recorded. Null otherwise.",
             "oneOf": [
               {
                 "type": "object",
@@ -10996,7 +10996,7 @@
             ]
           },
           "left_in_wallet": {
-            "description": "On a continuation whose `transferOut` is recorded, once it and those paying from it ended without their takes spending all of it: what it brought to the payer's Arbitrum wallet less what their takes paid, locked or had refunded to the available balance, which at least stays in the wallet, as GMX margin. Null otherwise.",
+            "description": "On a continuation whose `transferOut` is recorded, once it and the transfers paying from it ended without spending all of it: what it brought to the payer's Arbitrum wallet less what their takes paid, locked or had refunded to the available balance. At least this stays in the wallet, as GMX margin. Null otherwise.",
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Amount"

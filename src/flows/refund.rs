@@ -1,5 +1,5 @@
-//! A maker's early refund: the taker's payment locked for a fill the maker abandoned inside its
-//! venue, given back before `t2` once the escrow confirms the lock.
+//! A maker's early refund of a taker's locked payment for a fill abandoned inside its venue, before
+//! `t2`.
 
 use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::SolCall;
@@ -46,16 +46,13 @@ struct RefundBody {
 }
 
 impl Session {
-    /// As the maker of `fill`, abandoned inside its venue, gives the taker's locked payment back
-    /// before `t2`: the consent LaMarge prepares is checked (the payment's beneficiary signs it
-    /// in a pinned escrow's domain, good until `t2` at most), the escrow it names is read
-    /// through `reader` before and after signing (the lock still refunds `amount_in` at `t2`,
-    /// and the escrow answers the consent's digest), then the signature is submitted.
+    /// Refunds the taker's locked payment for `fill` before `t2`: checks LaMarge's consent, reads
+    /// the escrow's lock through `reader` before and after signing, then submits.
     ///
     /// # Errors
     ///
-    /// - `Verification(..)` when the fill cannot be refunded early, the consent differs or the
-    ///   lock no longer permits the refund: nothing is signed, or nothing submitted.
+    /// - `Verification(..)` when the fill cannot be refunded early, the consent differs or the lock
+    ///   no longer permits it.
     /// - [`Error::Transport`] when `reader` cannot read the paying chain: nothing is signed.
     pub async fn refund_payment(&self, fill: &Fill, reader: &dyn ChainReader) -> Result<()> {
         let span = tracing::info_span!("lamarge.refund_payment", fill = %fill.id);
@@ -80,10 +77,9 @@ impl Session {
     }
 }
 
-/// Reads the payment lock of `fill` from `escrow`, a pinned escrow of its paying chain, at the
-/// block LaMarge acts on, and requires the escrow to answer the refund consent's digest for
-/// `deadline`; then checks the lock still refunds `fill.amount_in` to its payer at `t2`
-/// ([`check_refund_locks`](crate::protocol::check_refund_locks)).
+/// Reads `fill`'s lock from `escrow` at the block LaMarge acts on, requires it to answer the
+/// consent's digest for `deadline`, then
+/// [`check_refund_locks`](crate::protocol::check_refund_locks).
 pub async fn check_escrow_locks(
     fill: &Fill,
     deadline: u64,

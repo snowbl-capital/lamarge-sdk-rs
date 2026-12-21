@@ -3,13 +3,13 @@ use crate::{Client, Environment, testing::http::session};
 
 #[test]
 fn page_limit_is_clamped() {
-    assert_eq!(PageRequest::first(0).limit(), Some(1));
-    assert_eq!(PageRequest::first(501).limit(), Some(500));
-    assert_eq!(PageRequest::first(50).limit(), Some(50));
-    assert_eq!(PageRequest::default().limit(), None);
+    assert_eq!(PageRequest::first(0).limit, Some(1));
+    assert_eq!(PageRequest::first(501).limit, Some(500));
+    assert_eq!(PageRequest::first(50).limit, Some(50));
+    assert_eq!(PageRequest::default().limit, None);
     let next = PageRequest::first(10).after(PageCursor::new("c1"));
-    assert_eq!(next.cursor().map(PageCursor::as_str), Some("c1"));
-    assert_eq!(next.limit(), Some(10));
+    assert_eq!(next.after.as_ref().map(PageCursor::as_str), Some("c1"));
+    assert_eq!(next.limit, Some(10));
 }
 
 #[test]

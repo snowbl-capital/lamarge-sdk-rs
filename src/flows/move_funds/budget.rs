@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Result, Session, api::MoveRequest, flows::records, types::Amount};
 
 /// What a part takes its funds from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Source {
     /// The move's origin.
@@ -18,7 +18,7 @@ pub(super) enum Source {
 }
 
 /// One part of a move: what it takes, from where, and what it put in the wallet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Part {
     name: String,
     amount: Amount,
@@ -36,7 +36,7 @@ impl Part {
 }
 
 /// What a part's state shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Amend {
     /// Never created: it counts no more.
     Forget,

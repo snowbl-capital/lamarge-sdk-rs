@@ -1,6 +1,5 @@
-//! Bridges: the external part of a move, quoted by the server, checked and signed or sent by
-//! the caller ([`Session::sign_bridge`](crate::Session::sign_bridge),
-//! [`Session::bridge_deposit`](crate::Session::bridge_deposit)).
+//! Bridges: the external part of a move, quoted by the server, checked and signed or sent by the
+//! caller.
 
 use alloy_primitives::{Address, B256};
 use serde::{Deserialize, Serialize};
@@ -14,9 +13,8 @@ use crate::{
     types::{Amount, BridgeId, ClientId, MoveId},
 };
 
-/// `POST /v1/moves/{id}/bridges`: `amount_in` of a move through the external bridge.
-///
-/// Persist it before the first call: the same `client_bridge_id` and terms return the bridge.
+/// `POST /v1/moves/{id}/bridges`. Persist it before the first call: idempotent by
+/// `client_bridge_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeRequest {
     client_bridge_id: ClientId,
@@ -37,8 +35,7 @@ pub struct WalletSource {
 }
 
 impl BridgeRequest {
-    /// A bridge named `id` of `amount_in`, in the origin token's base units, from the move's
-    /// origin.
+    /// A bridge named `id` of `amount_in` (origin base units) from the move's origin.
     pub fn new(id: ClientId, amount_in: Amount) -> Self {
         Self {
             client_bridge_id: id,
@@ -49,34 +46,30 @@ impl BridgeRequest {
         }
     }
 
-    /// From the payer's `token` wallet on the origin chain `chain_id` instead (after a
-    /// withdrawal there).
+    /// From the payer's `token` wallet on `chain_id` instead (after a withdrawal there).
     #[must_use]
     pub fn from_wallet(mut self, chain_id: u64, token: Address) -> Self {
         self.from_wallet = Some(WalletSource { chain_id, token });
         self
     }
 
-    /// Through `provider`, the plan's ([`MoveQuote::bridge`](crate::model::MoveQuote::bridge));
-    /// Relay, the server's default, is not sent, so the request stays the one before providers
-    /// were named.
+    /// Through the plan's `provider`; Relay, the default, is not sent.
     #[must_use]
     pub fn provider(mut self, provider: BridgeProvider) -> Self {
         self.provider = (provider != BridgeProvider::Relay).then_some(provider);
         self
     }
 
-    /// With [`Self::from_wallet`] from a venue origin: what that venue's withdrawal to the
-    /// wallet cost on top of `amount_in`, in the origin token's base units (Aster's fee). The
-    /// bridge's floor covers both. Zero is not sent.
+    /// With [`Self::from_wallet`] from a venue origin: its withdrawal fee on top of `amount_in`
+    /// (origin base units). Zero is not sent.
     #[must_use]
     pub fn origin_fee(mut self, fee: Amount) -> Self {
         self.origin_fee = (fee != Amount::ZERO).then_some(fee);
         self
     }
 
-    /// From Lighter: Lighter's transfer fee the plan counted, sent even when zero, so that a fee
-    /// Lighter changed since is refused (`SLIPPAGE`) rather than taken.
+    /// From Lighter: the transfer fee the plan counted, so that a changed fee is refused
+    /// (`SLIPPAGE`).
     #[must_use]
     pub fn lighter_fee(mut self, fee: Amount) -> Self {
         self.origin_fee = Some(fee);
@@ -93,8 +86,7 @@ struct Report {
 }
 
 impl Bridges<'_> {
-    /// Quotes the bridge and returns its order, unchecked: check it before signing or sending
-    /// anything. The move's live bridges stay within its `amount_in`.
+    /// Quotes the bridge and returns its order, unchecked: check it before signing or sending.
     pub async fn create(&self, move_id: MoveId, request: &BridgeRequest) -> Result<Bridge> {
         let call = Call::new(&ops::CREATE_BRIDGE).segment(move_id).json(request)?;
         self.inner.send(call, self.auth).await
@@ -105,19 +97,17 @@ impl Bridges<'_> {
         self.inner.send(Call::new(&ops::GET_BRIDGE).segment(id), self.auth).await
     }
 
-    /// A wallet-origin bridge's balance and allowance toward the depository, read fresh on the
-    /// origin chain; refused for a `HyperCore` bridge.
+    /// A wallet-origin bridge's balance and allowance, read fresh; refused for `HyperCore`.
     pub async fn funding(&self, id: BridgeId) -> Result<BridgeFunding> {
         self.inner.send(Call::new(&ops::GET_BRIDGE_FUNDING).segment(id), self.auth).await
     }
 
-    /// Fences a wallet-origin bridge before the deposit prompt; sent once, never retried. After
-    /// a lost answer, never prompt again.
+    /// Fences a wallet-origin bridge before the deposit prompt; never retried. After a lost answer,
+    /// never prompt.
     ///
     /// # Errors
     ///
-    /// [`Error::DepositFenced`] when another client (or an earlier call) fenced it first: do not
-    /// send the deposit.
+    /// [`Error::DepositFenced`] when it was fenced first: do not send the deposit.
     pub async fn fence(&self, id: BridgeId) -> Result<Bridge> {
         let body = Report { tx_hash: None, unsent: false };
         let call = Call::new(&ops::FENCE_BRIDGE).segment(id).json(&body)?;
@@ -134,8 +124,7 @@ impl Bridges<'_> {
         self.report(id, &Report { tx_hash: Some(tx_hash), unsent: false }).await
     }
 
-    /// States that the wallet refused before broadcasting, while no hash is reported: the
-    /// bridge fails.
+    /// The wallet refused before broadcasting, with no hash reported: the bridge fails.
     pub async fn report_unsent(&self, id: BridgeId) -> Result<Bridge> {
         self.report(id, &Report { tx_hash: None, unsent: true }).await
     }

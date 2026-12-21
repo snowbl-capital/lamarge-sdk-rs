@@ -128,38 +128,31 @@ open_enum! {
 }
 
 impl BridgeProvider {
-    /// The providers this crate checks and carries out a bridge of: a move's quote names them,
-    /// and the server plans no other.
+    /// The providers this crate can check and carry out; a quote names no other.
     pub(crate) const CARRIED: [Self; 3] = [Self::Relay, Self::CctpFast, Self::CctpStandard];
 
-    /// The venue origins this crate carries a Relay bridge from through the venue's own step,
-    /// named in a move's quote beside the providers: an Aster withdrawal to the session's BSC
-    /// wallet, then that wallet's deposit; a Lighter transfer to Relay's account, which the
-    /// session signs once and LaMarge's key sends.
+    /// Venue origins of a Relay bridge this crate carries out.
     pub(crate) const ORIGINS: [&str; 2] = ["relay_from_aster", "relay_from_lighter"];
 
-    /// `providers` in [`Self::CARRIED`]'s order, each once: a move's narrowing as sent and
-    /// journalled.
+    /// `providers` in [`Self::CARRIED`]'s order, each once.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] naming a provider this crate does not carry out.
+    /// [`Error::InvalidRequest`] for a provider outside [`Self::CARRIED`].
     pub(crate) fn narrowing(providers: &[Self]) -> Result<Vec<Self>> {
         if let Some(other) = providers.iter().find(|provider| !Self::CARRIED.contains(provider)) {
-            let message = format!("bridge provider {other} is not one this crate carries out");
+            let message = format!("unsupported bridge provider {other}");
             return Err(Error::InvalidRequest(message.into()));
         }
         Ok(Self::CARRIED.into_iter().filter(|provider| providers.contains(provider)).collect())
     }
 
-    /// Whether a move narrowed to `narrowed`, every carried provider without it, may bridge
-    /// through this provider.
+    /// Whether a move narrowed to `narrowed` (`None`: every carried provider) may use this one.
     pub(crate) fn allowed(&self, narrowed: Option<&[Self]>) -> bool {
         Self::CARRIED.contains(self) && narrowed.is_none_or(|list| list.contains(self))
     }
 
-    /// A move quote's `providers`: the carried providers `narrowed` allows, then the venue
-    /// origins, which extend Relay, when it allows Relay.
+    /// A move quote's `providers`: those `narrowed` allows, plus the venue origins with Relay.
     pub(crate) fn query(narrowed: Option<&[Self]>) -> String {
         let allowed = Self::CARRIED.iter().filter(|provider| provider.allowed(narrowed));
         let mut names: Vec<&str> = allowed.map(Self::as_str).collect();
@@ -284,13 +277,12 @@ open_enum! {
     }
 }
 
-/// A move's plan: what LaMarge fills now, what a bridge would carry of the rest. Reserves
-/// nothing; each part is quoted again before signing.
+/// A move's plan: what LaMarge fills now, what a bridge would carry of the rest. Reserves nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MoveQuote {
-    /// The mode the plan was ranked under; `None` for a request naming none, which gets the plan
-    /// from before modes (LaMarge first, Relay for the rest).
+    /// The mode the plan was ranked under; `None` when the request named none (LaMarge first,
+    /// Relay for the rest).
     #[serde(deserialize_with = "super::required")]
     pub mode: Option<MoveMode>,
     /// LaMarge's part; also `None`, without `lamarge_unavailable`, when one bridge of the whole
@@ -318,17 +310,13 @@ pub struct MoveQuote {
     /// Each mode's plan, to show what one gains on the other; `None` without a mode.
     #[serde(deserialize_with = "super::required")]
     pub modes: Option<MovePlans>,
-    /// Every option the mode's plan ranked, its own marked: LaMarge's makers with the best
-    /// bridge of what they leave, then each provider's bridge of the whole amount. `None`
-    /// without a mode, from a server before it, and where they don't read as this version
-    /// knows them.
+    /// Every option the mode's plan ranked, the chosen one marked. `None` without a mode or when
+    /// this version cannot read them.
     #[serde(default, deserialize_with = "candidates_or_none")]
     pub candidates: Option<Vec<MoveCandidate>>,
 }
 
-/// A quote's or a plan's `candidates`, which only say what the plan compared and steer nothing:
-/// a shape this version doesn't read is `None`, with a warning, never a quote or a journalled
-/// plan refused for it.
+/// `candidates` steer nothing: an unreadable shape is `None` with a warning, never an error.
 pub(crate) fn candidates_or_none<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Vec<MoveCandidate>>, D::Error>
@@ -354,8 +342,8 @@ where
 pub struct MoveCandidate {
     /// Whether LaMarge's makers take part.
     pub lamarge: bool,
-    /// The bridge it takes: of what LaMarge's makers leave beside them, else of the whole
-    /// amount; `None` for the makers alone.
+    /// The bridge of what LaMarge's makers leave, else of the whole amount; `None` for the makers
+    /// alone.
     #[serde(deserialize_with = "super::required")]
     pub provider: Option<BridgeProvider>,
     /// Expected; `None` when it delivers nothing.
@@ -528,9 +516,8 @@ open_enum! {
     }
 }
 
-/// A move's Aster withdrawal followed to its own arrival in the payer's BSC wallet: the first USDT
-/// transfer to the payer of exactly `amount`, mined after it was recorded, that no other
-/// withdrawal holds.
+/// A move's Aster withdrawal's arrival in the payer's BSC wallet: the first unclaimed USDT
+/// transfer to the payer of exactly `amount` mined after it was recorded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WithdrawalArrival {
@@ -626,19 +613,18 @@ pub struct Bridge {
     /// A `HyperCore` origin's nonce, shared by the nonce mapping and the send.
     #[serde(deserialize_with = "super::required")]
     pub nonce: Option<HyperliquidNonce>,
-    /// A `HyperCore` origin's dex, which its send leaves from: `""` (perps) for a standard
-    /// account, `spot` for a unified one. Absent from a server before it, which still reads.
+    /// A `HyperCore` origin's dex its send leaves from: `""` (perps) for a standard account,
+    /// `spot` for a unified one.
     #[serde(default)]
     pub source_dex: Option<String>,
     /// The least a Polymarket, GMX or Aster account is credited; it is credited the whole output.
     #[serde(deserialize_with = "super::required")]
     pub account_credit: Option<Amount>,
-    /// What the venue's withdrawal to the wallet the bridge leaves cost on top of `amount_in`, in
-    /// the origin token's base units (Aster's fee); its floor covers both. Absent from a server
-    /// before it, which still reads.
+    /// The origin venue's withdrawal fee on top of `amount_in` (Aster's), in the origin token's
+    /// base units.
     #[serde(default)]
     pub origin_fee: Option<Amount>,
-    /// A bridge from Lighter: the transfer its payer signs. Absent from a server before it.
+    /// A bridge from Lighter: the transfer its payer signs.
     #[serde(default)]
     pub lighter: Option<BridgeLighter>,
     /// Delivered, once completed, in the destination token's base units.
@@ -662,8 +648,8 @@ pub struct Bridge {
     /// Why it failed.
     #[serde(deserialize_with = "super::required")]
     pub error: Option<String>,
-    /// Why a failed bridge debited nothing; `None` in any other state. Absent from a server
-    /// before it, which still reads: a failed burn is then never freed.
+    /// Why a failed bridge debited nothing; `None` otherwise, and a failed burn is then never
+    /// freed.
     #[serde(default)]
     pub failure: Option<BridgeFailure>,
     /// When an unsigned bridge expires.
@@ -705,8 +691,7 @@ pub struct BridgeOrder {
     pub deadline: u64,
 }
 
-/// A wallet-origin bridge's funds: the payer's token balance and allowance toward the
-/// provider's depository, read fresh on the origin chain.
+/// A wallet-origin bridge's funds toward the provider's depository, read fresh.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BridgeFunding {

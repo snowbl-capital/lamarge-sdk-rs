@@ -3,11 +3,8 @@
 
 use std::fmt;
 
-/// An open enum's unrecognised wire value.
-///
-/// Only parsing (`FromStr` or serde) constructs it, and never for a value the enum knows, so
-/// matching on a known variant is always reliable. Do not match on its contents as a contract: a
-/// later SDK version may know the value.
+/// An open enum's unrecognised wire value, never one the enum knows. Do not match on its contents:
+/// a later version may know the value.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UnknownValue(String);
 
@@ -34,10 +31,9 @@ impl fmt::Display for UnknownValue {
     }
 }
 
-/// Declares an open enum with its wire strings: `#[non_exhaustive]`, a final
-/// `Unknown(UnknownValue)`, `as_str`, `is_unknown`, `Display`, infallible `FromStr` and string
-/// serde.
-/// Each variant's doc starts with its wire string.
+/// Declares an open enum: `#[non_exhaustive]`, a final `Unknown(UnknownValue)`, `as_str`,
+/// `is_unknown`, `Display`, infallible `FromStr` and string serde. Each variant's doc starts with
+/// its wire string.
 macro_rules! open_enum {
     (
         $(#[$meta:meta])*

@@ -790,8 +790,6 @@ fn reachable_object_schemas_are_registered() {
     assert!(missing.is_empty(), "reachable schemas neither registered nor unmodelled: {missing:?}");
 }
 
-/// An inline answer schema, which no component names: its model's fields equal its properties,
-/// its fixture sets each and decodes without ignored fields, and no required key may be missing.
 #[test]
 fn inline_answers_match_their_models() {
     // A bridge's and a direct operation's funds share one shape, read as `BridgeFunding`.

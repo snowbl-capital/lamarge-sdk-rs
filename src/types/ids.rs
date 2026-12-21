@@ -8,10 +8,8 @@ use uuid::Uuid;
 
 const CLIENT_ID_MAX: usize = 64;
 
-/// A caller-chosen idempotency key: 1 to 64 characters of `[A-Za-z0-9_.:-]`.
-///
-/// Persist it with the whole request it names before the first attempt and retry with both; the
-/// server refuses its reuse with other parameters.
+/// A caller-chosen idempotency key: 1 to 64 characters of `[A-Za-z0-9_.:-]`. Persist it with its
+/// request before the first attempt; the server refuses its reuse with other parameters.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct ClientId(String);
@@ -103,17 +101,7 @@ macro_rules! decimal_u64 {
             }
         }
 
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.collect_str(&self.0)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                String::deserialize(deserializer)?.parse().map_err(de::Error::custom)
-            }
-        }
+        string_serde!($name);
     };
 }
 
@@ -160,17 +148,7 @@ impl FromStr for PortfolioRevision {
     }
 }
 
-impl Serialize for PortfolioRevision {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for PortfolioRevision {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?.parse().map_err(de::Error::custom)
-    }
-}
+string_serde!(PortfolioRevision);
 
 /// An opaque history or transfer page cursor, passed back as received.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -309,9 +287,7 @@ impl FromStr for OrderId {
     }
 }
 
-/// A 65-byte signature `r ‖ s ‖ v` with `v` 27 or 28; `0x`-hex on the wire.
-///
-/// `Debug` does not show the bytes.
+/// A 65-byte signature `r ‖ s ‖ v` (`v` 27 or 28), `0x`-hex on the wire; `Debug` hides it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SignatureBytes([u8; 65]);
 
@@ -356,8 +332,7 @@ impl<'de> Deserialize<'de> for SignatureBytes {
 }
 
 /// A fill's claim secret: whoever holds it can release the payment to the maker before `t2`.
-///
-/// `Debug` does not show it; [`expose_secret`](Self::expose_secret) gives the bytes.
+/// `Debug` hides it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ClaimSecret(B256);

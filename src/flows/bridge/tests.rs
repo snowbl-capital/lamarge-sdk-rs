@@ -179,8 +179,6 @@ async fn a_wallet_bridge_returns_the_checked_deposit_after_reading_the_lighter_o
     assert_eq!(harness.flow_signatures(), 0);
 }
 
-/// A CCTP bridge's deposit is the burn its terms and the pins rebuild, approving the messenger;
-/// it is never signed as a `HyperCore` bridge.
 #[tokio::test]
 async fn a_cctp_bridge_returns_the_rebuilt_burn_approving_the_messenger() {
     let harness = Harness::new().await;

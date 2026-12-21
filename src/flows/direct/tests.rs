@@ -1,10 +1,9 @@
-//! Direct transfers against a stateful mock of `/v1/direct`, ported from
-//! `sdk-ts/src/direct.test.ts` (each test names its source): what is asked of the sender, in which
-//! order, and never twice.
+//! Direct transfer tests ported from `sdk-ts/src/direct.test.ts`, on a stateful mock of
+//! `/v1/direct`.
 
 use std::sync::{Arc, Mutex};
 
-use alloy_primitives::address;
+use alloy_primitives::{B256, address};
 use alloy_sol_types::{SolCall, sol};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -314,9 +313,6 @@ fn inspected(
     inspect_direct_transaction(chain_id, to, data, owner, recipient, now())
 }
 
-/// "direct deposit calldata fixes the recipient, token, amount, minimum and nonce", of pUSD and
-/// of native USDC: an `approve` of the escrow, then its `directDeposit`; once confirmed, nothing
-/// is asked again.
 #[tokio::test]
 async fn a_deposit_approves_then_sends_the_deposit_of_its_terms() {
     for native in [false, true] {
@@ -346,7 +342,6 @@ async fn a_deposit_approves_then_sends_the_deposit_of_its_terms() {
     }
 }
 
-/// "an existing unlimited maker allowance is preserved".
 #[tokio::test]
 async fn an_existing_allowance_sends_the_deposit_alone() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -356,7 +351,6 @@ async fn an_existing_allowance_sends_the_deposit_alone() {
     assert_eq!(deposit.to, s.escrow());
 }
 
-/// "losing the fence never resends from the same or another device".
 #[tokio::test]
 async fn a_lost_fence_never_sends_from_the_same_or_another_device() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -373,7 +367,6 @@ async fn a_lost_fence_never_sends_from_the_same_or_another_device() {
     assert_eq!(state(s.elsewhere().await), DirectState::Confirmed);
 }
 
-/// "losing the hash never resends from the same or another device".
 #[tokio::test]
 async fn a_lost_hash_never_sends_again_from_the_same_or_another_device() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -388,7 +381,6 @@ async fn a_lost_hash_never_sends_again_from_the_same_or_another_device() {
     assert_eq!(state(s.elsewhere().await), DirectState::Confirmed);
 }
 
-/// "a changed recipient, token, amount or chain is rejected before approval".
 #[tokio::test]
 async fn changed_terms_are_refused_before_any_transaction() {
     let owner = json!(address!("4444444444444444444444444444444444444444"));
@@ -406,7 +398,6 @@ async fn changed_terms_are_refused_before_any_transaction() {
     }
 }
 
-/// "a missing capability never requests a signature or transaction".
 #[tokio::test]
 async fn a_missing_capability_sends_nothing() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -416,7 +407,6 @@ async fn a_missing_capability_sends_nothing() {
     assert!(s.sent().is_empty());
 }
 
-/// A native USDC deposit needs Polygon's advertised conversion to be the pinned one.
 #[tokio::test]
 async fn a_native_deposit_without_the_pinned_conversion_sends_nothing() {
     let s = Scenario::deposit(true, Some(RECIPIENT)).await;
@@ -432,7 +422,6 @@ async fn a_native_deposit_without_the_pinned_conversion_sends_nothing() {
     assert!(s.sent().is_empty());
 }
 
-/// "GMX withdrawal is one owner-sent transferOut and never a maker route".
 #[tokio::test]
 async fn a_gmx_withdrawal_is_one_transfer_out() {
     let s = Scenario::withdrawal().await;
@@ -450,8 +439,6 @@ async fn a_gmx_withdrawal_is_one_transfer_out() {
     assert_eq!(s.sent().len(), 1);
 }
 
-/// "an explicit deposit refusal can retry only the same persisted operation": the same
-/// transaction, fenced once.
 #[tokio::test]
 async fn a_declined_deposit_is_asked_again_under_its_fence() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -465,7 +452,6 @@ async fn a_declined_deposit_is_asked_again_under_its_fence() {
     assert_eq!(s.fences().await, 1);
 }
 
-/// A declined `approve` is asked again by the next run, the deposit only once approved.
 #[tokio::test]
 async fn a_declined_approval_is_asked_again() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -479,8 +465,6 @@ async fn a_declined_approval_is_asked_again() {
     assert_eq!(deposit.to, s.escrow());
 }
 
-/// A fenced deposit the sender then says it never sent is asked again: the same transaction,
-/// under its first fence.
 #[tokio::test]
 async fn a_fenced_deposit_the_sender_never_sent_is_asked_again_unfenced() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -495,8 +479,6 @@ async fn a_fenced_deposit_the_sender_never_sent_is_asked_again_unfenced() {
     assert_eq!(s.fences().await, 1);
 }
 
-/// A hash the sender knows on resume is reported when the operation's attempts miss it, and
-/// nothing is sent again.
 #[tokio::test]
 async fn a_hash_found_on_resume_is_reported() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -511,8 +493,6 @@ async fn a_hash_found_on_resume_is_reported() {
     assert_eq!(s.sent().len(), 1);
 }
 
-/// "A GMX withdrawal has no application nonce; only its first fenced prompt may send it": not
-/// even once the sender says it never sent it.
 #[tokio::test]
 async fn a_fenced_gmx_withdrawal_the_sender_never_sent_is_not_asked_again() {
     let s = Scenario::withdrawal().await;
@@ -525,8 +505,6 @@ async fn a_fenced_gmx_withdrawal_the_sender_never_sent_is_not_asked_again() {
     assert_eq!(s.sent().len(), 1);
 }
 
-/// An `approve` of unknown outcome is waited for; once the sender says it never sent it, it is
-/// asked again, then the deposit.
 #[tokio::test]
 async fn an_approval_the_sender_never_sent_is_asked_again() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -542,7 +520,6 @@ async fn an_approval_the_sender_never_sent_is_asked_again() {
     assert_eq!(deposit.to, s.escrow());
 }
 
-/// Funds read more than 15 s ahead of the client's clock are stale, to the millisecond.
 #[tokio::test]
 async fn funds_read_past_fifteen_seconds_ahead_are_refused() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -558,7 +535,6 @@ async fn funds_read_past_fifteen_seconds_ahead_are_refused() {
     assert!(s.sent().is_empty());
 }
 
-/// A request read back from storage is checked as `deposit` checks it, before any call.
 #[tokio::test]
 async fn a_stored_request_is_checked_before_any_call() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -570,7 +546,6 @@ async fn a_stored_request_is_checked_before_any_call() {
     assert!(s.harness.requests("POST", "/v1/direct").await.is_empty());
 }
 
-/// "isolated signers accept only canonical own-account direct calls".
 #[tokio::test]
 async fn inspection_accepts_only_canonical_own_account_calls() {
     let s = Scenario::deposit(false, None).await;
@@ -627,7 +602,6 @@ async fn inspection_accepts_only_canonical_own_account_calls() {
     }
 }
 
-/// "isolated signers accept a deposit to the request's recipient and refuse another".
 #[tokio::test]
 async fn inspection_binds_the_deposit_to_the_requests_recipient() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -653,7 +627,6 @@ fn refused_recipient() -> String {
     Error::from(differs(details::DIRECT_RECIPIENT)).to_string()
 }
 
-/// "wallet funding conversion inspection binds Polygon, token, floor, deployment and deadline".
 #[test]
 fn inspection_binds_a_conversion_to_polygon_its_floor_escrow_and_deadline() {
     let escrow = deployments::escrow(137, EscrowEnvironment::Production).unwrap();
@@ -687,8 +660,6 @@ fn inspection_binds_a_conversion_to_polygon_its_floor_escrow_and_deadline() {
     assert!(inspect_direct_transaction(137, escrow, &floor, owner, owner, now()).is_err());
 }
 
-/// "a direct prompt cannot switch to another pinned deployment between preparation and
-/// capability read".
 #[tokio::test]
 async fn another_pinned_escrow_advertised_sends_nothing() {
     let s = Scenario::deposit(false, Some(RECIPIENT)).await;
@@ -705,8 +676,6 @@ async fn another_pinned_escrow_advertised_sends_nothing() {
     assert!(s.sent().is_empty());
 }
 
-/// `checkDirectAmounts`: the venue's own token whole; Polygon native USDC only into Polymarket,
-/// at least one cent and its conversion floor.
 #[test]
 fn direct_amounts_follow_the_token_and_the_conversion_floor() {
     let check = |venue: &VenueId, token, amount_in: u64, minimum: u64, deposit| {
@@ -742,8 +711,6 @@ fn direct_amounts_follow_the_token_and_the_conversion_floor() {
     assert_eq!(check(&unknown, POLYGON_USDC, AMOUNT, AMOUNT, true), Err(details::VENUE));
 }
 
-/// A deposit request is refused before any call into a venue settled inside itself, or with
-/// amounts the escrow refuses.
 #[test]
 fn a_deposit_request_is_checked_when_made() {
     let id = || ClientId::new("direct-1").unwrap();
@@ -762,7 +729,6 @@ fn a_deposit_request_is_checked_when_made() {
     }
 }
 
-/// `conversionMinimum` and the pinned Polygon tokens.
 #[test]
 fn the_conversion_floor_rounds_up_and_the_tokens_are_the_pins() {
     assert_eq!(conversion_minimum(amount(AMOUNT)), Some(amount(CONVERTED)));

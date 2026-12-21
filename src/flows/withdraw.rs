@@ -1,5 +1,5 @@
-//! The withdrawal flow: withdrawals out of Hyperliquid, Polymarket and Aster, sends to another
-//! account on Hyperliquid, Polymarket and Aster.
+//! The withdrawal flow: withdrawals out of, and sends to another account on, Hyperliquid,
+//! Polymarket and Aster.
 
 use alloy_primitives::Address;
 use chrono::{DateTime, Utc};
@@ -33,22 +33,18 @@ use crate::{
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum WithdrawTo {
-    /// Out of the venue to the session address (Hyperliquid: on HyperEVM; Polymarket: on
-    /// Polygon; Aster: on BSC, or the chain [`WithdrawalRequest::chain`] names).
+    /// To the session address: on HyperEVM, Polygon, or for Aster BSC or
+    /// [`WithdrawalRequest::chain`].
     Signer,
-    /// Out of Polymarket to this wallet (Deposit Wallet or Safe), which must be the account's
-    /// linked venue wallet: the SDK never takes the destination from the API.
+    /// Out of Polymarket to the account's linked venue wallet (checked, never taken from the API).
     VenueWallet(Address),
-    /// A send to another account on the same venue; on Polymarket, its Perps owner (signer)
-    /// address.
+    /// A send to another account on the same venue (Polymarket: its signer address).
     Account(Address),
 }
 
-/// Exactly `amount` out of the session's account on `venue`: a withdrawal (Hyperliquid,
-/// Polymarket, Aster) or a send to another account (Hyperliquid, Polymarket, Aster).
+/// Exactly `amount` out of the session's account on `venue`: a withdrawal or a send.
 ///
-/// Persist the whole request (it is serializable) before the first call, then run that same
-/// request again to resume.
+/// Persist the request before the first call and run it again to resume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WithdrawalRequest {
     id: ClientId,
@@ -66,39 +62,35 @@ pub struct WithdrawalRequest {
 }
 
 impl WithdrawalRequest {
-    /// A withdrawal named `id` of `amount` (in `venue`'s base units) to `to`. The same id
-    /// finds this withdrawal again, never a second one.
+    /// A withdrawal named `id` of `amount` (in `venue`'s base units) to `to`. The same id never
+    /// makes a second one.
     pub fn new(id: ClientId, venue: VenueId, amount: Amount, to: WithdrawTo) -> Self {
         Self { id, venue, amount, to, move_id: None, dex: None, chain_id: None, max_fee: None }
     }
 
-    /// The most Aster's fee on top of `amount` may be, in USDT base units: a withdrawal
-    /// prepared with a higher one is never signed. Refused on any other withdrawal.
+    /// The most Aster's fee may be, in USDT base units; Aster withdrawals only.
     #[must_use]
     pub fn max_fee(mut self, fee: Amount) -> Self {
         self.max_fee = Some(fee);
         self
     }
 
-    /// Sends an Aster withdrawal to the signer on `chain_id` instead of BSC: 42161 Arbitrum or
-    /// 1 Ethereum (56 is BSC). Aster limits each chain on its own; `Withdrawals::chains` lists
-    /// each one's withdrawable amount and fee. Refused on any other withdrawal.
+    /// Withdraws from Aster to `chain_id` (42161 Arbitrum, 1 Ethereum) instead of BSC; see
+    /// `Withdrawals::chains`. Aster withdrawals only.
     #[must_use]
     pub fn chain(mut self, chain_id: u64) -> Self {
         self.chain_id = Some(chain_id);
         self
     }
 
-    /// Attaches a withdrawal to the signer to move `id`, from the move's origin account by its
-    /// payer: what it moves feeds the move's bridge. An exact retry keeps the first move.
+    /// Attaches the withdrawal to move `id`, to feed its bridge.
     #[must_use]
     pub fn move_id(mut self, id: MoveId) -> Self {
         self.move_id = Some(id);
         self
     }
 
-    /// Pays a Hyperliquid withdrawal or send from `dex` instead of the perps: [`Dex::Xyz`], a
-    /// standard account's trade.xyz balance. Refused on any other venue.
+    /// Pays a Hyperliquid withdrawal or send from `dex` ([`Dex::Xyz`]) instead of the perps.
     #[must_use]
     pub fn dex(mut self, dex: Dex) -> Self {
         self.dex = Some(dex);
@@ -106,7 +98,6 @@ impl WithdrawalRequest {
     }
 }
 
-/// What a stored withdrawal was for: a stored record answers only the same request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Context {
     environment: EscrowEnvironment,
@@ -124,9 +115,8 @@ struct Context {
     max_fee: Option<Amount>,
 }
 
-/// A withdrawal's signature, saved before it is first submitted (`{ns}withdrawal:{id}`), then its
-/// outcome.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A withdrawal's signature, journalled before it is first submitted, then its outcome.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct WithdrawalRecord {
     context: Context,
     /// As prepared, submitted exactly so.
@@ -178,34 +168,22 @@ struct Envelope {
 }
 
 impl Session {
-    /// Withdraws or sends exactly `amount` from the session's account on the request's venue:
-    /// prepared, checked (to the destination asked for, without fee, its time within a minute),
-    /// signed, saved to the journal, then relayed.
-    ///
-    /// The journal keeps the signature and the outcome under the request's id: running the same
-    /// request again returns a final outcome (`relayed`) without any request, or submits the
-    /// same signature again (checked again at its own signing time), never a second withdrawal.
-    ///
-    /// Supported: withdrawals out of Hyperliquid and Aster ([`WithdrawTo::Signer`]) and
-    /// Polymarket ([`WithdrawTo::Signer`], [`WithdrawTo::VenueWallet`], the linked wallet), sends
-    /// on Hyperliquid, Polymarket and Aster ([`WithdrawTo::Account`], another address than the
-    /// session's). An Aster withdrawal adds Aster's fee to `amount` (2 USDT at most), goes to BSC
-    /// or the chain [`WithdrawalRequest::chain`] names, and is relayed in an envelope the session
-    /// signs too, fresh at each submission.
+    /// Withdraws or sends exactly `amount` from the session's account: prepared, checked, signed,
+    /// journalled, then relayed. Running the same request again never makes a second withdrawal. An
+    /// Aster withdrawal adds Aster's fee (2 USDT at most) on top of `amount`.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`] before any request for a zero amount, a send to the session's
-    ///   own address or a destination the venue does not offer, or the same id with other terms;
-    ///   `Verification(Unsupported)` for anything else this release does not support.
-    /// - `Verification(..)` when the prepared withdrawal fails a check: nothing is signed.
+    ///   own address, an unoffered destination, or the same id with other terms;
+    ///   `Verification(Unsupported)` for anything unsupported.
+    /// - `Verification(..)` when a check fails: nothing is signed.
     /// - `VENUE_REJECTED` or `WITHDRAWAL_EXPIRED` when the venue refused it, then
-    ///   [`Error::WithdrawalRefused`] on every later run: use a new id.
+    ///   [`Error::WithdrawalRefused`] on later runs: use a new id.
     ///
     /// # Cancellation
     ///
-    /// Dropping the future is safe: a saved signature is submitted by running the same request
-    /// again, and an unsaved one is discarded.
+    /// Safe: a saved signature is submitted by the next run.
     ///
     /// # Examples
     ///
@@ -246,7 +224,6 @@ fn target(to: WithdrawTo) -> (&'static str, Option<Address>) {
     }
 }
 
-/// Refuses, before any request, what this release does not support or the API would refuse.
 fn validate(session: &Session, request: &WithdrawalRequest) -> Result<()> {
     match (&request.venue, request.to) {
         (
@@ -368,8 +345,7 @@ async fn run(session: &Session, request: &WithdrawalRequest) -> Result<Withdrawa
     submit(session, request, &key, record).await
 }
 
-/// The withdrawal's destination, as the request names it, after a fresh read of the account
-/// linked on the venue: the session address's, and its venue wallet the one the request names.
+/// The destination, after a fresh read of the account linked on the venue.
 async fn destination(session: &Session, request: &WithdrawalRequest) -> Result<Address> {
     let balances = session.account().balances().await?;
     let row = linked(&balances, &request.venue, session.address())?;
@@ -417,7 +393,6 @@ fn check(
     Ok(checked)
 }
 
-/// Relays the saved signature and records the outcome: the result, or the venue's refusal.
 async fn submit(
     session: &Session,
     request: &WithdrawalRequest,
@@ -425,7 +400,7 @@ async fn submit(
     mut record: WithdrawalRecord,
 ) -> Result<Withdrawal> {
     let journal = session.journal();
-    // A fresh envelope each time: the server ignores it on an exact retry it already recorded.
+    // The server ignores the envelope on an exact retry it already recorded.
     let envelope = if aster_withdrawal(request) {
         let nonce = u64::try_from(session.transport().now().timestamp_micros())
             .map_err(|_| Error::InvalidRequest("the clock is before 1970".into()))?;
@@ -465,12 +440,12 @@ async fn submit(
 }
 
 /// An outcome running the request again cannot change.
-fn is_final(state: &WithdrawalState) -> bool {
+pub(super) fn is_final(state: &WithdrawalState) -> bool {
     matches!(state, WithdrawalState::Relayed | WithdrawalState::Refused)
 }
 
 /// The venue refused the signed withdrawal: it can never go.
-fn refusal(error: &Error) -> bool {
+pub(super) fn refusal(error: &Error) -> bool {
     matches!(error.code(), Some(ErrorCode::VenueRejected | ErrorCode::WithdrawalExpired))
 }
 

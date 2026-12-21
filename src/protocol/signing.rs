@@ -1,9 +1,5 @@
-//! The signing key: signs only payloads the checkers verified.
-//!
-//! Flows hold a [`SigningKey`], never the raw signer, and its only signing method takes a
-//! [`Verified`], which only `crate::protocol` constructs after its checks. The signed payload is
-//! the one the checks rebuilt; a signature is refused past the checks' `not_after`, and must
-//! recover to the key's address.
+//! The signing key: signs only a [`Verified`], which only `crate::protocol` constructs after its
+//! checks, refused past `not_after`, its signature recovering to the key's address.
 
 use std::{fmt, sync::Arc};
 
@@ -28,9 +24,8 @@ enum Payload {
     Text(String),
 }
 
-/// A payload the checks verified for `signer`, signable until `not_after` (Unix seconds): what
-/// is signed is the payload the checks rebuilt from checked terms and pinned domains, never the
-/// server's JSON. Only the crate's checks make one.
+/// A payload the checks rebuilt for `signer`, never the server's JSON, signable until `not_after`
+/// (Unix seconds).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verified {
     payload: Payload,
@@ -101,7 +96,6 @@ impl Verified {
 }
 
 /// A signer that signs only [`Verified`] payloads.
-#[derive(Clone)]
 pub(crate) struct SigningKey {
     signer: Arc<dyn Signer + Send + Sync>,
     address: Address,
@@ -125,9 +119,8 @@ impl SigningKey {
         self.address
     }
 
-    /// Signs `verified`: refused unless it names this key and the clock is not past its
-    /// `not_after`, checked again once the signer returns (a slow hardware or remote signer);
-    /// the signature must recover to this key. Returns `r ‖ s ‖ v`, low `s`, `v` 27 or 28.
+    /// Signs `verified` if it names this key and `not_after` has not passed, checked again after
+    /// signing. Returns `r ‖ s ‖ v`, low `s`, `v` 27 or 28.
     pub(crate) async fn sign(
         &self,
         verified: &Verified,

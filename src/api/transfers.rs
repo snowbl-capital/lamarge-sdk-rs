@@ -42,8 +42,7 @@ impl RouteQuery {
         }
     }
 
-    /// The least received for `amount_in`, in `to` base units: the worst price taken. A route
-    /// under it shrinks to the largest amount that meets it.
+    /// The least received for `amount_in` (`to` base units); a route below it shrinks to fit.
     #[must_use]
     pub fn min_out(mut self, amount: Amount) -> Self {
         self.min_out = Some(amount);
@@ -77,22 +76,14 @@ impl RouteQuery {
 impl Transfers<'_> {
     /// The takes that would pay now on `query.to` for `query.amount_in`; reserves nothing.
     pub async fn quote(&self, query: &RouteQuery) -> Result<Route> {
-        let mut call = Call::new(&ops::GET_ROUTE)
+        let call = Call::new(&ops::GET_ROUTE)
             .query("from", &query.from)
             .query("to", &query.to)
-            .query("amount_in", query.amount_in);
-        if let Some(min_out) = query.min_out {
-            call = call.query("min_out", min_out);
-        }
-        if let Some(bps) = query.max_fee_bps {
-            call = call.query("max_fee_bps", bps.get());
-        }
-        if let Some(funding) = &query.funding {
-            call = call.query("funding", funding);
-        }
-        if let Some(destination) = &query.destination {
-            call = call.query("destination", destination);
-        }
+            .query("amount_in", query.amount_in)
+            .query_opt("min_out", query.min_out)
+            .query_opt("max_fee_bps", query.max_fee_bps.map(Bps::get))
+            .query_opt("funding", query.funding.as_ref())
+            .query_opt("destination", query.destination.as_ref());
         self.inner.send(call, self.auth).await
     }
 
@@ -101,8 +92,7 @@ impl Transfers<'_> {
         history(self.inner, self.auth, &ops::GET_TRANSFERS, page).await
     }
 
-    /// Every transfer, newest first, reading pages of `page_size` (clamped to `1..=500`) as
-    /// consumed. The stream owns what it needs, so it outlives the handle.
+    /// Every transfer, newest first, in pages of `page_size` (clamped to `1..=500`).
     pub fn history_stream(
         &self,
         page_size: u16,
@@ -124,17 +114,15 @@ impl Transfers<'_> {
         self.inner.send(call, self.auth).await
     }
 
-    /// Dismisses a transfer without a take, blocking its take and prepared withdrawal. Repeats
-    /// succeed; refused with a take or a withdrawal in flight.
+    /// Dismisses a transfer without a take; refused with a take or a withdrawal in flight. Repeats
+    /// succeed.
     pub async fn cancel(&self, id: TransferId) -> Result<()> {
         self.inner.send(Call::new(&ops::CANCEL_TRANSFER).segment(id), self.auth).await
     }
 
-    /// Records the payer's own GMX `transferOut` of a transfer with
-    /// [`Withdraw::Whole`](crate::model::Withdraw::Whole) once its receipt is final: its plan
-    /// then withdraws nothing more. Not final yet, `STATE_CONFLICT` with
-    /// [`Reason::FundsArriving`](crate::error::Reason::FundsArriving); a repeat answers the
-    /// transfer.
+    /// Records the payer's final GMX `transferOut` for a
+    /// [`Withdraw::Whole`](crate::model::Withdraw::Whole) transfer. Not final yet: `STATE_CONFLICT`
+    /// with [`Reason::FundsArriving`](crate::error::Reason::FundsArriving).
     pub async fn report_transfer_out(
         &self,
         id: TransferId,

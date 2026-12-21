@@ -55,7 +55,7 @@ pub fn op_hash(name: &str, args: &[&str]) -> Option<B256> {
 
 /// The internal transfer an operation's `op` names, its strings exactly as sent (addresses
 /// checksummed, the amount in decimal pUSD).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct InternalTransfer {
     pub(crate) account: String,
     pub(crate) token: String,

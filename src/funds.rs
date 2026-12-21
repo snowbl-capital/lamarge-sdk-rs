@@ -1,5 +1,5 @@
-//! What a linked account's balance row (`GET /v1/balances`) allows: what a take pays without
-//! moving margin, what the relayer sweeps, what a withdrawal keeps back.
+//! What a balance row (`GET /v1/balances`) allows: what a take pays without moving margin, what the
+//! relayer sweeps, what a withdrawal keeps back.
 
 use alloy_primitives::U256;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -17,8 +17,8 @@ pub fn fresh(at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
     at.is_some_and(|at| now - at < TimeDelta::milliseconds(FRESH_MS))
 }
 
-/// What the deposit address holds that the relayer sweeps without a withdrawal to it: at least
-/// one whole unit of the venue's token, dust otherwise.
+/// What the relayer sweeps from the deposit address without a withdrawal: at least one whole token
+/// unit.
 pub fn sweepable(balance: &Balance) -> Amount {
     let held = balance.deposit_balance.unwrap_or(Amount::ZERO);
     let minimum =
@@ -26,9 +26,8 @@ pub fn sweepable(balance: &Balance) -> Amount {
     if minimum.is_some_and(|minimum| held.get() >= minimum) { held } else { Amount::ZERO }
 }
 
-/// What a take pays without moving margin, from a fresh, successful escrow-chain read: the
-/// linked address's balance, whose funds the take deposits, and the escrow available balance.
-/// `None` when unknown: any chain error, even an empty text, makes the read unsuccessful.
+/// What a take pays without moving margin, from a fresh, successful escrow-chain read; `None` when
+/// unknown (any chain error).
 pub fn prefunded(balance: &Balance, now: DateTime<Utc>) -> Option<Amount> {
     if balance.chain_error.is_some() || !fresh(balance.chain_read_at, now) {
         return None;
@@ -37,8 +36,7 @@ pub fn prefunded(balance: &Balance, now: DateTime<Utc>) -> Option<Amount> {
     balance.chain_balance?.get().checked_add(escrow).map(Amount::new)
 }
 
-/// What a withdrawal keeps back of the margin: the venue's fee, and on Hyperliquid the gas
-/// reserve. `None` when either is unknown.
+/// The venue's fee plus, on Hyperliquid, the gas reserve; `None` when either is unknown.
 pub fn withdrawal_budget(balance: &Balance) -> Option<Amount> {
     let fee = balance.withdrawal_fee?;
     let reserve = match (&balance.venue, balance.withdrawal_reserve) {

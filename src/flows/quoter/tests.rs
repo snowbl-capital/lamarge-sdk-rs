@@ -238,8 +238,6 @@ async fn pools_without_stock_are_cancelled() {
     assert_eq!(harness.signatures() - before, 1);
 }
 
-/// One case per input the flow supplies to the checks: the pools it read and the identity.
-/// Each shows that nothing is signed or published.
 #[tokio::test]
 async fn a_failed_check_signs_nothing() {
     type Edit = fn(&mut Value, &mut Vec<Value>);

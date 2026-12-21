@@ -122,8 +122,6 @@ async fn record(session: &Session) -> Option<Vec<u8>> {
     session.journal().load(&session.record_key(&format!("maker:{PREPARATION}"))).await.unwrap()
 }
 
-/// Each source and venue: one signature per item, in order, by the session's address over the
-/// served typed data, nothing left in the journal.
 #[tokio::test]
 async fn capital_is_checked_signed_and_submitted() {
     let (live, topped) = top_up();
@@ -167,8 +165,6 @@ async fn capital_is_checked_signed_and_submitted() {
     }
 }
 
-/// One case per input the flow supplies to the checks: the pool it read, the operator and the
-/// identity's quote signer. Each shows that nothing is signed, submitted or saved.
 #[tokio::test]
 async fn a_failed_check_signs_nothing() {
     let (live, topped) = top_up();
@@ -274,8 +270,6 @@ async fn an_ended_preparation_is_a_funding_failure() {
     assert_eq!((state, reason.as_str()), (MakerPreparationState::Cancelled, "expired unsigned"));
 }
 
-/// The saved signatures are submitted again as they are, even once a margin move could no
-/// longer be signed: only new signatures are bound to the clock.
 #[tokio::test]
 async fn an_unanswered_submission_is_resent_with_the_saved_signatures_later() {
     let harness = Harness::new().await;
@@ -295,7 +289,6 @@ async fn an_unanswered_submission_is_resent_with_the_saved_signatures_later() {
     assert_eq!(record(&session).await, None);
 }
 
-/// Saved signatures go again only for the same requests, asked in the same context.
 #[tokio::test]
 async fn saved_signatures_of_other_terms_are_not_submitted() {
     let prepared = fixtures::maker_preparation();
@@ -322,8 +315,6 @@ async fn saved_signatures_of_other_terms_are_not_submitted() {
     }
 }
 
-/// Two sessions sharing a journal add the same capital concurrently: the second reads the
-/// preparation once the first submitted it, and signs nothing.
 #[tokio::test]
 async fn sessions_sharing_a_journal_sign_a_preparation_once() {
     let harness = Harness::new().await;
@@ -554,7 +545,6 @@ async fn a_close_with_nothing_to_sign_is_skipped() {
     assert_eq!(harness.flow_signatures(), 0);
 }
 
-/// One case per input the flow supplies: the session's account and the orders asked.
 #[tokio::test]
 async fn a_failed_close_check_signs_nothing() {
     type Item = fn(Address, &[Value]) -> Value;

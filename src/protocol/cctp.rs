@@ -1,16 +1,17 @@
-//! Circle's CCTP V2, the bridge LaMarge plans for USDC: burned on one chain, minted on another by
-//! Circle's forwarding service.
+//! Circle's CCTP V2: USDC burned on one chain, minted on another by Circle's forwarding service.
 //!
-//! Follows `sdk-ts/src/protocol/cctp.ts`: `tests/vectors/pins.json` holds the pins equal, and
-//! `tests/vectors/cctp.json` holds burns recorded on chain. Every address is pinned; a burn is
-//! accepted only if it is the one these pins and the caller's own terms rebuild, byte for byte.
+//! Follows `sdk-ts/src/protocol/cctp.ts` (`tests/vectors/pins.json`, `tests/vectors/cctp.json`). A
+//! burn is accepted only if these pins and the caller's terms rebuild it byte for byte.
 
 use alloy_primitives::{Address, B256, Bytes, U256, address, keccak256};
 use alloy_sol_types::SolCall;
 use serde_json::Value;
 
 use super::{
-    checks::details::{self, differs, unsupported},
+    checks::{
+        details::{self, differs, unsupported},
+        ensure,
+    },
     eip712::address_text,
     hyperliquid,
     relay::{Expectation, Recipient, Transactions},
@@ -20,16 +21,14 @@ use crate::{
     model::{BridgeProvider, MoveVenue},
 };
 
-/// `TokenMessengerV2`, the same address on every chain: the payer approves it and calls its
-/// `depositForBurnWithHook`.
+/// `TokenMessengerV2`, the same address on every chain.
 pub(crate) const TOKEN_MESSENGER: Address = address!("28b5a0e9c621a5badaa536219b3a228c8168cf5d");
 /// `MessageTransmitterV2`, the same address on every chain.
 pub(crate) const MESSAGE_TRANSMITTER: Address =
     address!("81d40f21f12a8f0e3252bccb954d722d4c464b64");
-/// Circle's `CctpForwarder` on HyperEVM: a `HyperCore` delivery's mint recipient and only caller,
-/// which credits the account its hook names.
+/// Circle's `CctpForwarder` on HyperEVM: a `HyperCore` delivery's mint recipient and only caller.
 pub(crate) const FORWARDER: Address = address!("b21d281dedb17ae5b501f6aa8256fe38c4e45757");
-/// Circle's `CoreDepositWallet` on HyperEVM: USDC sent to it other than through its deposit is lost.
+/// Circle's `CoreDepositWallet` on HyperEVM: USDC sent to it other than by its deposit is lost.
 pub(crate) const CORE_DEPOSIT_WALLET: Address =
     address!("6b9e773128f453f5c2c60935ee2de2cbc5390a24");
 
@@ -71,7 +70,7 @@ const fn domain(chain_id: u64, domain: u32, usdc: Address) -> CctpDomain {
     CctpDomain { chain_id, domain, usdc }
 }
 
-/// CCTP's chains; Ethereum and Base are pinned for when LaMarge reads them.
+/// CCTP's chains.
 pub const CCTP_DOMAINS: [CctpDomain; 5] = [
     domain(1, 0, address!("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")),
     domain(42_161, 3, address!("af88d065e77c8cc2239327c5edb3a432268e5831")),
@@ -80,7 +79,7 @@ pub const CCTP_DOMAINS: [CctpDomain; 5] = [
     domain(999, 19, address!("b88339cb7199b77e23db6e890353e22632ba630f")),
 ];
 
-/// Each CCTP provider's `minFinalityThreshold`: attested at confirmation, or at hard finality.
+/// Each CCTP provider's `minFinalityThreshold`.
 pub const CCTP_PROVIDERS: [(&str, u32); 2] = [("cctp_fast", 1000), ("cctp_standard", 2000)];
 
 /// The `HyperCore` dex a deposit credits a spot (unified or portfolio-margin) account on; 0 is perps.
@@ -145,9 +144,8 @@ pub struct CctpBurn {
     pub dex: Option<u32>,
 }
 
-/// `depositForBurnWithHook(amount, destinationDomain, mintRecipient, burnToken, destinationCaller,
-/// maxFee, minFinalityThreshold, hookData)` on the pinned messenger: into `HyperCore` minted to
-/// the forwarder, which alone may mint; elsewhere to the recipient, anyone minting.
+/// `depositForBurnWithHook` on the pinned messenger: into `HyperCore` minted to the forwarder, its
+/// only caller; elsewhere to the recipient, anyone minting.
 ///
 /// # Errors
 ///
@@ -178,8 +176,8 @@ pub(crate) fn approve(amount: U256) -> Bytes {
     typed::approveCall { spender: TOKEN_MESSENGER, amount }.abi_encode().into()
 }
 
-/// Where a burn may not mint: zero, the token, Circle's contracts, which would keep it, and on
-/// HyperEVM a `HyperCore` system address.
+/// Recipients a burn may not mint to: zero, the token, Circle's contracts and, on HyperEVM, a
+/// `HyperCore` system address.
 fn refused_recipient(recipient: Address, destination: &CctpDomain) -> bool {
     let pins = [TOKEN_MESSENGER, MESSAGE_TRANSMITTER, FORWARDER, CORE_DEPOSIT_WALLET];
     recipient == Address::ZERO
@@ -190,10 +188,6 @@ fn refused_recipient(recipient: Address, destination: &CctpDomain) -> bool {
 
 fn usdc_wallet(chain_id: Option<u64>, token: Option<Address>) -> Option<&'static CctpDomain> {
     CCTP_DOMAINS.iter().find(|d| Some(d.chain_id) == chain_id && Some(d.usdc) == token)
-}
-
-fn ensure(ok: bool, detail: &'static str) -> Result<(), VerificationError> {
-    if ok { Ok(()) } else { Err(differs(detail)) }
 }
 
 fn number(value: &Value) -> Option<u64> {
@@ -217,19 +211,15 @@ fn same_bytes(value: &Value, expected: &[u8]) -> bool {
         == Some(expected)
 }
 
-/// A burn the checks accepted: its id, the keccak256 of its call, and the transactions to send,
-/// the deposit being the burn to the messenger.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A burn the checks accepted: its id (keccak256 of its call) and the transactions to send.
+#[derive(Debug)]
 pub(crate) struct Checked {
     pub(crate) id: B256,
     pub(crate) transactions: Transactions,
 }
 
-/// Checks a CCTP bridge's `order.data` against the caller's expectation: the burn leaves the
-/// payer's USDC on the expected origin chain for exactly `amount_in`, at `provider`'s finality,
-/// Circle keeping at most `max_fee` so that the part's floor is delivered; into `HyperCore` it
-/// mints to the pinned forwarder, which alone may mint, for the caller's account; to a wallet it
-/// mints to the caller's recipient, never to one of Circle's contracts.
+/// Checks a CCTP bridge's `order.data` against `expect`. Into `HyperCore` the burn mints to the
+/// pinned forwarder, its only caller; to a wallet, to the recipient, anyone minting.
 pub(crate) fn check_burn(
     data: &Value,
     expect: &Expectation<'_>,
@@ -265,7 +255,7 @@ pub(crate) fn check_burn(
     )?;
     let burned = amount(&data["amount"]).ok_or(differs(details::BURN_AMOUNT))?;
     ensure(burned == expect.amount_in, details::BURN_AMOUNT)?;
-    // Circle keeps at most `max_fee`: what is left is what the part delivers at least.
+    // Circle keeps at most `max_fee`: the rest must cover the floor.
     let max_fee = amount(&data["max_fee"]).ok_or(differs(details::BURN_MAX_FEE))?;
     ensure(max_fee < burned && burned - max_fee >= expect.min_out, details::BURN_MAX_FEE)?;
     let Recipient::Address(recipient) = expect.recipient else {

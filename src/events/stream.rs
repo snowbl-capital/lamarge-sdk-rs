@@ -60,15 +60,12 @@ pub enum Change {
     Events(EventPage),
 }
 
-/// The event journal as a stream of [`Change`]s: a snapshot first, then pages pushed over the
-/// WebSocket; HTTP replay catches up between connections, and a cursor the journal no longer
-/// holds triggers a new snapshot.
+/// The event journal as a stream of [`Change`]s: a snapshot, then WebSocket pages, with HTTP replay
+/// between connections and a new snapshot when the cursor is gone.
 ///
-/// Retryable failures (network, 429, 5xx) never end the stream: it reconnects with backoff. A
-/// session renewal reconnects with the new token; a sign-out ends the stream with
-/// [`Error::SignedOut`]. A fatal error (authentication, another 4xx, an unreadable payload, a
-/// cursor moving backwards) is yielded once, then the stream ends. It runs no background task: it
-/// makes progress only while polled, and dropping it closes its connection.
+/// Retryable failures reconnect with backoff; a renewal reconnects with the new token; a sign-out
+/// ends it with [`Error::SignedOut`]. A fatal error is yielded once, then it ends. It progresses
+/// only while polled; dropping it closes the connection.
 #[must_use = "streams do nothing unless polled"]
 pub struct EventStream {
     inner: Pin<Box<dyn Stream<Item = Result<Change>> + Send>>,
@@ -116,12 +113,11 @@ impl fmt::Debug for EventStream {
 }
 
 /// The feed's deadlines and waits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) struct Timing {
     /// To open the WebSocket and send the subscription.
     pub(super) connect: Duration,
-    /// Without a frame before the connection counts as lost (the server sends one at least
-    /// every 500 ms).
+    /// Silence after which the connection counts as lost (the server sends a frame every 500 ms).
     pub(super) idle: Duration,
     /// Before reconnecting after a healthy connection; the backoff floor.
     pub(super) pause: Duration,
@@ -137,8 +133,7 @@ impl Timing {
         max_pause: Duration::from_secs(5),
     };
 
-    /// The wait before the next attempt after `failures` consecutive failed ones: `pause`
-    /// after none, else uniform in `[pause, min(pause · 2^failures, max_pause))`.
+    /// `pause` after no failure, else uniform in `[pause, min(pause · 2^failures, max_pause))`.
     fn backoff(&self, failures: u32) -> Duration {
         let ceiling = self.pause.saturating_mul(2u32.saturating_pow(failures)).min(self.max_pause);
         self.pause + jitter(ceiling.saturating_sub(self.pause))
@@ -172,8 +167,7 @@ struct Feed {
     failures: u32,
 }
 
-/// Whether the feed outlasts `error`: the server marks some recoverable answers (a 500 after a
-/// database failure) not retryable for writes, but a read of the feed can always be repeated.
+/// A feed read can always be repeated, even after an answer marked not retryable for writes.
 fn transient(error: &Error) -> bool {
     error.is_retryable() || error.status().is_some_and(|status| status == 429 || status >= 500)
 }
@@ -256,15 +250,14 @@ impl Feed {
         }
     }
 
-    /// Whether `error` refused credentials that have changed since [`mark`](Self::mark): a
-    /// renewal raced the request, which is then made again.
+    /// Whether `error` refused credentials renewed since [`mark`](Self::mark): the request is made
+    /// again.
     fn renewed(&self, error: &Error) -> bool {
         error.is_unauthenticated()
             && self.changes.as_ref().is_some_and(|changes| changes.has_changed().unwrap_or(false))
     }
 
-    /// Reads one frame: a non-empty page or a fatal error to yield, else `None` with the next
-    /// step set. A credential change reconnects, or ends the stream once signed out.
+    /// Reads one frame: a non-empty page or fatal error, else `None` with the next step set.
     async fn live(&mut self, mut socket: Box<Socket>) -> Option<Result<Change>> {
         let frame = {
             let read = std::pin::pin!(tokio::time::timeout(self.timing.idle, socket.next()));
@@ -342,8 +335,7 @@ impl Feed {
         }
     }
 
-    /// Reads one replay page: a non-empty page or a fatal error to yield, else `None` with the
-    /// next step set.
+    /// Reads one replay page: a non-empty page or fatal error, else `None` with the next step set.
     async fn replay(&mut self) -> Option<Result<Change>> {
         self.mark();
         match self.page().await {
@@ -436,7 +428,7 @@ enum Frame {
 }
 
 /// `StreamControl.type`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ControlKind {
     ResyncRequired,

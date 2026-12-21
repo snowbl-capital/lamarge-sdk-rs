@@ -15,7 +15,6 @@ fn address_of(value: &Value) -> Option<Address> {
     value.as_str().map(|text| text.parse().unwrap())
 }
 
-/// `pins.json` is written from the TypeScript SDK's objects (CONTRIBUTING.md).
 #[test]
 fn tables_equal_the_typescript_pins() {
     let pins: Value = serde_json::from_str(PINS).unwrap();

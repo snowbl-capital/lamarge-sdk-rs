@@ -1,5 +1,4 @@
-//! Transfer flow tests, ported from `sdk-ts/src/transfer.test.ts` (each test names its source) on a
-//! stateful mock of the API ported from that file's `api()`.
+//! Transfer flow tests ported from `sdk-ts/src/transfer.test.ts`, on a port of its mock `api()`.
 #![expect(
     clippy::too_many_lines,
     clippy::struct_excessive_bools,
@@ -1042,8 +1041,6 @@ fn withdrawal_preparation() -> String {
 
 // Wallet funding, recipients and resumption.
 
-/// "wallet funding never withdraws: a shortfall stops before anything is signed, reserved or
-/// permitted, even when the plan shows no withdrawal".
 #[tokio::test]
 async fn wallet_funding_never_withdraws_and_a_shortfall_signs_nothing() {
     for plan in [
@@ -1064,7 +1061,6 @@ async fn wallet_funding_never_withdraws_and_a_shortfall_signs_nothing() {
     }
 }
 
-/// "a payment to anyone but the requested recipient is never signed".
 #[tokio::test]
 async fn a_payment_to_another_recipient_is_never_signed() {
     let t = Taker::new(Options { recipient: Some(MAKER), ..Options::default() }).await;
@@ -1075,8 +1071,6 @@ async fn a_payment_to_another_recipient_is_never_signed() {
     assert!(!t.holds(&format!("take:{TAKE}")).await);
 }
 
-/// "after a lost submission, running it again submits the stored signature instead of signing
-/// another".
 #[tokio::test]
 async fn a_lost_submission_is_submitted_again_with_the_stored_signature() {
     let t = Taker::new(Options {
@@ -1093,7 +1087,6 @@ async fn a_lost_submission_is_submitted_again_with_the_stored_signature() {
     assert_eq!(submitted[0], submitted[1], "the same signature bytes");
 }
 
-/// "an unreadable answer to the payment keeps its signature, submitted again as signed".
 #[tokio::test]
 async fn an_unreadable_answer_keeps_the_signature() {
     let t = Taker::new(Options {
@@ -1107,8 +1100,6 @@ async fn an_unreadable_answer_keeps_the_signature() {
     assert_eq!(t.signatures(), 1);
 }
 
-/// "a transfer attached to a move sends its id, and one answered under another move is never
-/// signed".
 #[tokio::test]
 async fn a_transfer_of_a_move_carries_its_id() {
     const MOVE: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a60";
@@ -1124,7 +1115,6 @@ async fn a_transfer_of_a_move_carries_its_id() {
     assert_eq!(refused(outcome), (VerificationKind::Changed, details::MOVE_ID));
 }
 
-/// "a resumed take never pays an account other than the transfer's recipient".
 #[tokio::test]
 async fn a_resumed_take_never_pays_another_account() {
     let t = Taker::new(Options {
@@ -1141,8 +1131,6 @@ async fn a_resumed_take_never_pays_another_account() {
     assert_eq!(t.signatures(), 0);
 }
 
-/// "wallet funding is refused for a venue whose account pays, before any request"; GMX venue
-/// funding (deferred) likewise.
 #[tokio::test]
 async fn unsupported_requests_fail_before_any_request() {
     let t = Taker::new(Options::default()).await;
@@ -1171,7 +1159,6 @@ async fn unsupported_requests_fail_before_any_request() {
     assert_eq!(t.signatures(), 0);
 }
 
-/// "a plan the server could not compute fails as its refusal, with when to ask again".
 #[tokio::test]
 async fn a_plan_the_server_could_not_compute_fails_as_its_refusal() {
     let t = Taker::new(Options {
@@ -1191,7 +1178,6 @@ async fn a_plan_the_server_could_not_compute_fails_as_its_refusal() {
     assert_eq!(t.withdrawals().await, Vec::<String>::new());
 }
 
-/// "margin leaves the venue only for a take the book can execute".
 #[tokio::test]
 async fn margin_leaves_only_for_an_executable_book() {
     let t = Taker::new(Options {
@@ -1206,7 +1192,6 @@ async fn margin_leaves_only_for_an_executable_book() {
     assert_eq!(t.withdrawals().await, Vec::<String>::new());
 }
 
-/// "the book is priced at the caller's clock: a level past its validity there funds nothing".
 #[tokio::test]
 async fn the_book_is_priced_at_the_callers_clock() {
     let t = Taker::new(Options {
@@ -1278,9 +1263,6 @@ async fn transfer_out_record(t: &Taker) -> Option<Value> {
     Some(serde_json::from_slice(&bytes).unwrap())
 }
 
-/// "From GMX, `amount` of the signer's GMX Account to its own address, by its own transaction;
-/// then the plan finds it in the wallet": sent once, through the sender, never as a withdrawal
-/// LaMarge relays, counted as moved once its funds arrived, and not sent again on a later run.
 #[tokio::test]
 async fn gmx_margin_funds_the_take_by_the_payers_own_transfer_out() {
     let t = gmx_taker().await;
@@ -1298,8 +1280,6 @@ async fn gmx_margin_funds_the_take_by_the_payers_own_transfer_out() {
     assert_eq!(sends.count(), 1, "never sent again");
 }
 
-/// "Refused before broadcast, nothing left GMX": the run ends pending, its record removed, and
-/// the next run asks again.
 #[tokio::test]
 async fn a_transfer_out_the_sender_did_not_send_is_asked_again_on_the_next_run() {
     let t = gmx_taker().await;
@@ -1311,8 +1291,6 @@ async fn a_transfer_out_the_sender_did_not_send_is_asked_again_on_the_next_run()
     assert_eq!(sends.count(), 2);
 }
 
-/// "Broadcast, its outcome stays unknown": never asked again while the sender cannot tell; asked
-/// again once it says nothing was sent.
 #[tokio::test]
 async fn a_transfer_out_of_unknown_outcome_is_asked_again_only_once_known_unsent() {
     let t = Taker::new(Options {
@@ -1340,8 +1318,6 @@ fn stopover(owner: Address) -> TransferRequest {
     request
 }
 
-/// `transfer.test.ts` "a direct transfer from GMX with USDC in the wallet still pays from the
-/// wallet, as before".
 #[tokio::test]
 async fn a_direct_transfer_from_gmx_with_usdc_in_the_wallet_still_pays_from_it() {
     let t = Taker::new(Options {
@@ -1358,8 +1334,6 @@ async fn a_direct_transfer_from_gmx_with_usdc_in_the_wallet_still_pays_from_it()
     assert_eq!(t.kinds(), [PAY]);
 }
 
-/// `transfer.test.ts` "from a GMX stopover, all of the amount leaves the GMX Account though the
-/// wallet holds USDC, and the take waits for that transferOut's record".
 #[tokio::test]
 async fn a_gmx_stopover_moves_all_of_it_out_and_takes_once_its_transfer_out_is_recorded() {
     // The wallet, a GMX bot's free margin, already covers the transfer: the plan still
@@ -1389,8 +1363,6 @@ async fn a_gmx_stopover_moves_all_of_it_out_and_takes_once_its_transfer_out_is_r
     assert!(calls.iter().position(|call| *call == takes()).unwrap() > reported);
 }
 
-/// `transfer.test.ts` "from a GMX stopover, a plan leaving part of the amount to the wallet, or a
-/// GMX Account short of it, stops before anything is sent".
 #[tokio::test]
 async fn a_gmx_stopover_refuses_a_plan_leaving_part_to_the_wallet() {
     for withdrawn in [None, Some("400000")] {
@@ -1425,8 +1397,6 @@ async fn journalled(t: &Taker, hash: alloy_primitives::B256) {
     records::save(&t.journal, &key, &sent, true).await.unwrap();
 }
 
-/// `transfer.test.ts` "a stopover resumed after its transferOut was mined, the GMX Account
-/// empty, reports the journalled hash before reading the plan".
 #[tokio::test]
 async fn a_resumed_stopover_reports_its_journalled_transfer_out_before_the_plan() {
     let t = Taker::new(Options {
@@ -1447,9 +1417,6 @@ async fn a_resumed_stopover_reports_its_journalled_transfer_out_before_the_plan(
     assert_eq!(t.bodies(&report).await, vec![json!({"tx_hash": hash})]);
 }
 
-/// `transfer.test.ts` "a stopover's transferOut broadcast without a known outcome is never sent
-/// again, however long ago, only reported until it is recorded" and "a stopover's journalled
-/// transferOut that reverted moved nothing: it is forgotten and another is sent".
 #[tokio::test]
 async fn a_journalled_stopover_transfer_out_is_sent_again_only_once_reverted() {
     for reverted in [false, true] {
@@ -1509,10 +1476,6 @@ async fn following(client_id: &str, left: Option<&str>) -> Taker {
     t
 }
 
-/// `transfer.test.ts` "a stopover's replacement resumed without its funded marker is taken from
-/// what its original's recorded transferOut brought": its own replacement, the successor of one
-/// dismissed before LaMarge kept them, and neither once the original's funds were left in the
-/// wallet, when the whole plan applies.
 #[tokio::test]
 async fn a_stopover_replacement_without_its_marker_is_funded_by_its_original() {
     for client_id in [format!("retry:{T1}"), format!("renew:{DISMISSED}")] {
@@ -1529,8 +1492,6 @@ async fn a_stopover_replacement_without_its_marker_is_funded_by_its_original() {
     assert_eq!(t.count(&takes()).await, 0);
 }
 
-/// `transfer.test.ts` "a stopover's transferOut the chain never knew stops the run with its
-/// state shown, and is never sent again by itself".
 #[tokio::test]
 async fn a_stopover_transfer_out_the_chain_never_knew_stops_with_its_state_shown() {
     let t = Taker::new(Options {
@@ -1562,8 +1523,6 @@ async fn a_stopover_transfer_out_the_chain_never_knew_stops_with_its_state_shown
     assert_eq!(transfer_out_record(&t).await.unwrap()["hash"], json!(hash));
 }
 
-/// `transfer.test.ts` "a reverted transferOut forgets only the hash it reported: one another run
-/// journalled meanwhile stays".
 #[tokio::test]
 async fn a_reverted_transfer_out_forgets_only_the_hash_it_reported() {
     use futures_util::FutureExt as _;
@@ -1600,8 +1559,6 @@ async fn a_reverted_transfer_out_forgets_only_the_hash_it_reported() {
 
 // The plan decides the withdrawal.
 
-/// "the plan decides the withdrawal: a balances read predating a payment that spent the funds
-/// withdraws them all the same".
 #[tokio::test]
 async fn the_plan_decides_the_withdrawal_over_a_stale_balance() {
     let t = Taker::new(Options {
@@ -1615,8 +1572,6 @@ async fn the_plan_decides_the_withdrawal_over_a_stale_balance() {
     assert_eq!(t.count(&withdrawal_submission()).await, 1);
 }
 
-/// "the plan decides the withdrawal: funds the balances read has not seen yet, or still at the
-/// deposit address, are waited for, not withdrawn again".
 #[tokio::test]
 async fn unseen_or_sweeping_funds_are_waited_for() {
     let unseen = json!({"chain_balance": "400000"});
@@ -1635,8 +1590,6 @@ async fn unseen_or_sweeping_funds_are_waited_for() {
     }
 }
 
-/// "the plan decides the withdrawal: a plan asking for a withdrawal while the take waits stops
-/// before anything is withdrawn or signed".
 #[tokio::test]
 async fn a_plan_asking_for_a_withdrawal_while_waiting_stops() {
     for (funding, detail) in
@@ -1662,8 +1615,6 @@ async fn a_plan_asking_for_a_withdrawal_while_waiting_stops() {
     }
 }
 
-/// "the plan decides the withdrawal: after its permit is signed, the plan is read again before
-/// withdrawing".
 #[tokio::test]
 async fn after_the_permit_the_plan_is_read_again_before_withdrawing() {
     let before = json!({"chain_balance": "400000"});
@@ -1687,8 +1638,6 @@ async fn after_the_permit_the_plan_is_read_again_before_withdrawing() {
     assert!(between.contains(&route("GET", &format!("/v1/transfers/{T1}"))), "{calls:?}");
 }
 
-/// "the plan decides the withdrawal: one recorded while the permit waited is not withdrawn
-/// again".
 #[tokio::test]
 async fn a_withdrawal_recorded_while_the_permit_waited_is_not_sent_again() {
     for (live, filled_now) in [("400000", false), ("1000000", true)] {
@@ -1716,7 +1665,6 @@ async fn a_withdrawal_recorded_while_the_permit_waited_is_not_sent_again() {
 
 // Replacements.
 
-/// "a replacement decided before a lost cancellation answer is completed on the next run".
 #[tokio::test]
 async fn a_replacement_decided_before_a_lost_cancellation_is_completed_next_run() {
     let t = Taker::new(Options {
@@ -1734,7 +1682,6 @@ async fn a_replacement_decided_before_a_lost_cancellation_is_completed_next_run(
     assert!(!t.holds(&format!("renewal:{T1}")).await);
 }
 
-/// "a refused cancellation leaves no replacement owed".
 #[tokio::test]
 async fn a_refused_cancellation_owes_no_replacement() {
     let t = Taker::new(Options {
@@ -1750,7 +1697,6 @@ async fn a_refused_cancellation_owes_no_replacement() {
     assert_eq!(t.count(&route("POST", "/v1/transfers")).await, 0);
 }
 
-/// "a recovered take from wallet funds signs only after a fresh read covers it".
 #[tokio::test]
 async fn a_recovered_wallet_take_signs_only_after_a_covering_read() {
     let t = Taker::new(Options {
@@ -1767,7 +1713,6 @@ async fn a_recovered_wallet_take_signs_only_after_a_covering_read() {
     assert_eq!(t.count(&submissions()).await, 0);
 }
 
-/// "a replacement recorded as funded is never funded again, even when the balance looks short".
 #[tokio::test]
 async fn a_replacement_recorded_as_funded_is_never_funded_again() {
     let t = Taker::new(Options {
@@ -1783,8 +1728,6 @@ async fn a_replacement_recorded_as_funded_is_never_funded_again() {
     assert_eq!(t.count(&takes()).await, 1);
 }
 
-/// "a transfer answered under another client id, or between other chains, is never paid"; and
-/// every other term the request states (signer never called, nothing reserved or withdrawn).
 #[tokio::test]
 async fn a_transfer_answered_with_other_terms_is_never_paid() {
     let cases = [
@@ -1839,8 +1782,6 @@ async fn a_transfer_answered_with_other_terms_is_never_paid() {
 
 // Venue funding.
 
-/// "one venue-funded transfer withdraws only what the address lacks, waits for its arrival,
-/// then takes".
 #[tokio::test]
 async fn a_venue_funded_transfer_withdraws_the_shortfall_waits_then_takes() {
     let t = Taker::new(Options {
@@ -1856,8 +1797,6 @@ async fn a_venue_funded_transfer_withdraws_the_shortfall_waits_then_takes() {
     assert!(!t.holds(&format!("transfer-withdrawal:{T1}")).await);
 }
 
-/// "without payment setup, the permit is signed before the withdrawal and the take waits until
-/// it is final".
 #[tokio::test]
 async fn the_permit_is_signed_before_the_withdrawal_and_waited_for() {
     let t = Taker::new(Options {
@@ -1880,7 +1819,6 @@ async fn the_permit_is_signed_before_the_withdrawal_and_waited_for() {
     assert_eq!(t.kinds(), vec!["Permit", SEND, PAY]);
 }
 
-/// "a refused permit never withdraws or takes".
 #[tokio::test]
 async fn a_refused_permit_never_withdraws_or_takes() {
     let t = Taker::new(Options {
@@ -1896,8 +1834,6 @@ async fn a_refused_permit_never_withdraws_or_takes() {
     assert_eq!(t.count(&takes()).await, 0);
 }
 
-/// "a submitted permit is waited for without another signature; still pending after the wait,
-/// the transfer stays resumable and takes nothing".
 #[tokio::test]
 async fn a_submitted_permit_is_waited_for_then_pending() {
     let waited = Taker::new(Options {
@@ -1922,7 +1858,6 @@ async fn a_submitted_permit_is_waited_for_then_pending() {
     assert_eq!(still.count(&takes()).await, 0);
 }
 
-/// "a final or absent payment setup is not waited for".
 #[tokio::test]
 async fn a_final_or_absent_payment_setup_is_not_waited_for() {
     for (options, resume) in [
@@ -1938,7 +1873,6 @@ async fn a_final_or_absent_payment_setup_is_not_waited_for() {
     }
 }
 
-/// "dust at the deposit address is not counted: the shortfall is withdrawn in full".
 #[tokio::test]
 async fn dust_at_the_deposit_address_is_not_counted() {
     let dusty = json!({"chain_balance": "400000", "deposit_balance": "500000"});
@@ -1956,7 +1890,6 @@ async fn dust_at_the_deposit_address_is_not_counted() {
     assert_eq!(t.bodies(&withdrawal_preparation()).await, vec![json!({"amount": "600000"})]);
 }
 
-/// "a take paid inside a venue funds nothing first and goes straight to its reservation".
 #[tokio::test]
 async fn a_take_paid_inside_a_venue_funds_nothing_first() {
     for (from, name) in [(VenueId::Aster, "aster"), (VenueId::Lighter, "lighter")] {
@@ -1969,8 +1902,6 @@ async fn a_take_paid_inside_a_venue_funds_nothing_first() {
     }
 }
 
-/// "funds on the address that cover the amount go straight to the take without a withdrawal:
-/// only its payment is signed and submitted".
 #[tokio::test]
 async fn covering_funds_go_straight_to_the_take() {
     for funding in [Funding::Wallet, Funding::Venue] {
@@ -1983,8 +1914,6 @@ async fn covering_funds_go_straight_to_the_take() {
 
 // Withdrawal outcomes.
 
-/// "a refused or unknown withdrawal outcome stops before taking; a queued one read later as
-/// refused ends the wait with its error".
 #[tokio::test]
 async fn a_refused_or_unknown_withdrawal_is_pending() {
     for (withdrawn, reason) in [
@@ -2015,8 +1944,6 @@ async fn a_refused_or_unknown_withdrawal_is_pending() {
     assert_eq!(t.count(&takes()).await, 0);
 }
 
-/// "a balance that covers the amount does not skip reconciling a queued withdrawal: the take
-/// waits until it is relayed".
 #[tokio::test]
 async fn a_queued_withdrawal_is_reconciled_before_taking() {
     let t = Taker::new(Options {
@@ -2034,7 +1961,6 @@ async fn a_queued_withdrawal_is_reconciled_before_taking() {
     assert_eq!(t.withdrawals().await, Vec::<String>::new());
 }
 
-/// "a linked account changed during the arrival wait prevents the take".
 #[tokio::test]
 async fn a_linked_account_changed_during_the_wait_prevents_the_take() {
     let t = Taker::new(Options {
@@ -2049,8 +1975,6 @@ async fn a_linked_account_changed_during_the_wait_prevents_the_take() {
     assert_eq!(t.count(&takes()).await, 0);
 }
 
-/// "a stale balance read is refused even when it covers the amount: nothing is withdrawn or
-/// taken".
 #[tokio::test]
 async fn a_stale_balance_read_is_refused() {
     let t = Taker::new(Options {
@@ -2065,8 +1989,6 @@ async fn a_stale_balance_read_is_refused() {
     assert_eq!(t.signatures(), 0);
 }
 
-/// "an accepted take is recovered before any balance is read, and one accepted elsewhere
-/// during the arrival wait is never taken again".
 #[tokio::test]
 async fn an_accepted_take_is_recovered_never_taken_again() {
     let accepted = json!({"state": "PAID", "payment_leg": "LOCKED", "signed_at": time(-5)});
@@ -2097,8 +2019,6 @@ async fn an_accepted_take_is_recovered_never_taken_again() {
     assert_eq!(t.count(&takes()).await, 0);
 }
 
-/// "a withdrawal answer lost after the server recorded it resumes from the transfer, never
-/// submitted or signed again".
 #[tokio::test]
 async fn a_lost_withdrawal_answer_resumes_from_the_transfer() {
     let t = Taker::new(Options {
@@ -2116,8 +2036,6 @@ async fn a_lost_withdrawal_answer_resumes_from_the_transfer() {
     assert_eq!(t.kinds(), vec![SEND, PAY]);
 }
 
-/// "a withdrawal the server never recorded is submitted again with its stored signature, never
-/// signed twice".
 #[tokio::test]
 async fn an_unrecorded_withdrawal_is_submitted_again_with_its_signature() {
     let mut funds = short()[..2].to_vec();
@@ -2140,8 +2058,6 @@ async fn an_unrecorded_withdrawal_is_submitted_again_with_its_signature() {
     assert!(!t.holds(&format!("transfer-withdrawal:{T1}")).await);
 }
 
-/// A saved withdrawal goes for its own amount after the shortfall moved, never above what the
-/// transfer pays.
 #[tokio::test]
 async fn a_saved_withdrawal_is_submitted_for_its_own_amount() {
     let mut funds = short()[..2].to_vec();
@@ -2171,8 +2087,6 @@ async fn a_saved_withdrawal_is_submitted_for_its_own_amount() {
     assert_eq!((t.count(&withdrawal_preparation()).await, t.kinds()), (1, vec![SEND]));
 }
 
-/// "funds never confirmed leave the transfer pending, and running it again withdraws nothing
-/// more".
 #[tokio::test]
 async fn unconfirmed_funds_are_pending_and_never_withdrawn_again() {
     let t = Taker::new(Options {
@@ -2189,8 +2103,6 @@ async fn unconfirmed_funds_are_pending_and_never_withdrawn_again() {
     assert_eq!(t.count(&takes()).await, 0);
 }
 
-/// "a resumed transfer with other terms is refused, and one changed or cancelled during the
-/// wait opens no other signature".
 #[tokio::test]
 async fn a_transfer_changed_or_cancelled_opens_no_other_signature() {
     let resumed = Taker::new(Options::default()).await;
@@ -2224,8 +2136,6 @@ async fn a_transfer_changed_or_cancelled_opens_no_other_signature() {
     }
 }
 
-/// "the price is read again after the funds arrive; running it again reconciles the same
-/// withdrawal and takes".
 #[tokio::test]
 async fn the_price_is_read_again_after_arrival() {
     let t = Taker::new(Options {
@@ -2246,7 +2156,6 @@ async fn the_price_is_read_again_after_arrival() {
     assert_eq!(t.kinds(), vec![SEND, PAY]);
 }
 
-/// "a recent withdrawal preparation is signed and submitted before any new price check".
 #[tokio::test]
 async fn a_recent_preparation_is_signed_before_any_price_check() {
     let t = Taker::new(Options {
@@ -2268,8 +2177,6 @@ async fn a_recent_preparation_is_signed_before_any_price_check() {
     assert_eq!(t.kinds(), vec![SEND]);
 }
 
-/// "a stale withdrawal preparation cancels its transfer before the replacement, which the take
-/// pays"; the take uses the replacement's server ids, never the caller's.
 #[tokio::test]
 async fn a_stale_preparation_is_cancelled_and_replaced() {
     let t = Taker::new(Options { stale_preparation: true, ..Options::default() }).await;
@@ -2290,8 +2197,6 @@ async fn a_stale_preparation_is_cancelled_and_replaced() {
     assert_eq!(t.withdrawals().await, Vec::<String>::new());
 }
 
-/// R2-2: renewal, the replacement fills, a restart: the same request returns the same
-/// completion from the journal's pointer, without any signature.
 #[tokio::test]
 async fn a_filled_replacement_is_found_again_after_a_restart() {
     let t = Taker::new(Options { stale_preparation: true, ..Options::default() }).await;
@@ -2309,8 +2214,6 @@ async fn a_filled_replacement_is_found_again_after_a_restart() {
     assert_eq!(t.count(&takes()).await, 1);
 }
 
-/// "a reservation past its payment window is cancelled before any replacement: a refused
-/// cancellation stops everything".
 #[tokio::test]
 async fn a_late_reservation_is_cancelled_before_any_replacement() {
     let refused_cancel = Taker::new(Options {
@@ -2338,8 +2241,6 @@ async fn a_late_reservation_is_cancelled_before_any_replacement() {
     assert_eq!(replacement[0]["client_transfer_id"], format!("retry:{T1}"));
 }
 
-/// "an expired take that was signed, or whose signature is unproven, is returned as it is,
-/// never replaced".
 #[tokio::test]
 async fn an_expired_signed_or_unproven_take_is_returned_as_it_is() {
     for unproven in [false, true] {
@@ -2360,8 +2261,6 @@ async fn an_expired_signed_or_unproven_take_is_returned_as_it_is() {
     }
 }
 
-/// "an unsigned expired take is replaced under retry:<id> with its route's terms, and the
-/// replacement is never funded again" (routes are deferred: the request's terms).
 #[tokio::test]
 async fn an_unsigned_expired_take_is_replaced_and_never_funded_again() {
     let t = Taker::new(Options {
@@ -2396,8 +2295,6 @@ async fn an_unsigned_expired_take_is_replaced_and_never_funded_again() {
     assert_eq!(pointer.intent.to_string(), T2);
 }
 
-/// A crash between recording a funded replacement and pointing the request at it never funds
-/// the replacement again: the funded mark is written first.
 #[tokio::test]
 async fn a_replacement_interrupted_between_its_records_is_never_funded_again() {
     for store in
@@ -2427,7 +2324,6 @@ async fn a_replacement_interrupted_between_its_records_is_never_funded_again() {
     }
 }
 
-/// "a lost replacement answer is asked again under the same retry:<id> key, funding nothing".
 #[tokio::test]
 async fn a_lost_replacement_is_asked_again_under_the_same_key() {
     let t = Taker::new(Options {
@@ -2451,8 +2347,6 @@ async fn a_lost_replacement_is_asked_again_under_the_same_key() {
     assert_eq!(t.withdrawals().await, Vec::<String>::new());
 }
 
-/// "a declined take signature after funding is signed again on the same take when run again,
-/// never withdrawn twice".
 #[tokio::test]
 async fn a_declined_take_signature_is_signed_again_on_the_same_take() {
     let t = Taker::new(Options {
@@ -2480,8 +2374,6 @@ fn at_once(mut options: Options) -> Options {
     options
 }
 
-/// "a venue-funded transfer is signed at once: the take reserved against its prepared
-/// withdrawal, both committed together, no arrival waited for".
 #[tokio::test]
 async fn a_venue_funded_transfer_is_signed_at_once() {
     let t = Taker::new(at_once(Options::default())).await;
@@ -2501,8 +2393,6 @@ async fn a_venue_funded_transfer_is_signed_at_once() {
     assert_eq!(kinds, vec!["pay_take", "margin_move"]);
 }
 
-/// "a take signed at once whose commit was lost is committed again with the same signatures,
-/// never signed twice, even once its withdrawal could no longer be signed".
 #[tokio::test]
 async fn a_lost_at_once_commit_is_committed_again_with_the_same_signatures() {
     let t = Taker::new(at_once(Options {
@@ -2522,8 +2412,6 @@ async fn a_lost_at_once_commit_is_committed_again_with_the_same_signatures() {
     assert_eq!(submitted[0], submitted[1], "the same signatures");
 }
 
-/// "a committed take signed at once waits for its funds, even past its `pay_by`: running it again
-/// signs, deletes and withdraws nothing".
 #[tokio::test]
 async fn a_committed_at_once_take_is_returned_without_any_write() {
     for take_fill in [json!({}), json!({"pay_by": time(-1)})] {
@@ -2548,8 +2436,6 @@ async fn a_committed_at_once_take_is_returned_without_any_write() {
     }
 }
 
-/// "a take signed at once whose withdrawal is refused reports the refusal, on every run, and
-/// signs nothing more".
 #[tokio::test]
 async fn a_refused_at_once_withdrawal_is_pending_on_every_run() {
     let t = Taker::new(at_once(Options { withdrawn: Some("refused"), ..Options::default() })).await;
@@ -2560,8 +2446,6 @@ async fn a_refused_at_once_withdrawal_is_pending_on_every_run() {
     assert_eq!(t.count(&submissions()).await, 1);
 }
 
-/// "a take signed at once whose signature is refused releases its reservation, and one with too
-/// little time left asks for nothing more".
 #[tokio::test]
 async fn a_failed_at_once_signature_releases_the_reservation() {
     let declined = Taker::new(at_once(Options::default())).await;
@@ -2584,8 +2468,6 @@ async fn a_failed_at_once_signature_releases_the_reservation() {
     assert_eq!(short.count(&route("DELETE", &format!("/v1/takes/{TAKE}"))).await, 1);
 }
 
-/// "a take signed at once whose withdrawal another run submitted meanwhile follows that
-/// withdrawal and signs only its payment".
 #[tokio::test]
 async fn an_at_once_withdrawal_submitted_meanwhile_is_followed() {
     let t = Taker::new(at_once(Options {
@@ -2614,8 +2496,6 @@ async fn an_at_once_withdrawal_submitted_meanwhile_is_followed() {
     assert_eq!(error.api().unwrap().message(), "another financial preparation is open");
 }
 
-/// The withdrawal signed with the take is checked first: a tampered one signs nothing and
-/// reserves nothing.
 #[tokio::test]
 async fn a_tampered_at_once_withdrawal_signs_nothing() {
     let t =
@@ -2628,7 +2508,6 @@ async fn a_tampered_at_once_withdrawal_signs_nothing() {
 
 // Withdrawal, plan and permit checks.
 
-/// A withdrawal of another amount than the plan's shortfall is never signed, saved or sent.
 #[tokio::test]
 async fn a_tampered_withdrawal_is_never_signed() {
     let t = Taker::new(Options {
@@ -2645,7 +2524,6 @@ async fn a_tampered_withdrawal_is_never_signed() {
     assert!(!t.holds(&format!("transfer-withdrawal:{T1}")).await);
 }
 
-/// A plan withdrawing elsewhere than to the signer, or a tampered permit, signs nothing.
 #[tokio::test]
 async fn a_tampered_plan_or_permit_signs_nothing() {
     let elsewhere = Taker::new(Options {
@@ -2702,8 +2580,6 @@ async fn a_tampered_plan_or_permit_signs_nothing() {
 
 // Wallet destinations and wallet funding.
 
-/// "a transfer to a wallet asks for it, pays the address it names, and needs no account nor
-/// deposit minimum where it ends".
 #[tokio::test]
 async fn a_transfer_to_a_wallet_pays_the_address_it_names() {
     let t = Taker::new(Options {
@@ -2731,8 +2607,6 @@ async fn a_transfer_to_a_wallet_pays_the_address_it_names() {
     assert!(plain.bodies(&takes()).await[0].get("recipient").is_none());
 }
 
-/// "a transfer whose destination alone differs from the request is never paid, opened or
-/// resumed".
 #[tokio::test]
 async fn a_transfer_whose_destination_differs_is_never_paid() {
     let into = Taker::new(Options {
@@ -2763,7 +2637,6 @@ async fn a_transfer_whose_destination_differs_is_never_paid() {
     assert_eq!(resumed.calls().await, vec![route("GET", &format!("/v1/transfers/{T1}"))]);
 }
 
-/// "a transfer to a wallet stays one through its replacements and its resumption".
 #[tokio::test]
 async fn a_wallet_transfer_stays_one_through_replacements_and_resumption() {
     let expired = json!({"state": "EXPIRED", "maker_leg": "ABANDONED"});
@@ -2795,8 +2668,6 @@ async fn a_wallet_transfer_stays_one_through_replacements_and_resumption() {
     assert_eq!(t.signatures(), 1);
 }
 
-/// "wallet funding pays without a source account, to a venue or a wallet, and never requests a
-/// venue withdrawal".
 #[tokio::test]
 async fn wallet_funding_pays_without_a_source_account() {
     for to_a_wallet in [false, true] {
@@ -2820,8 +2691,6 @@ async fn wallet_funding_pays_without_a_source_account() {
     }
 }
 
-/// A wallet-funded transfer needing the escrow's permit signs it after a covering read, by
-/// `authorize_wallet`, then pays.
 #[tokio::test]
 async fn a_wallet_funded_transfer_authorizes_the_wallet_first() {
     let t = Taker::new(Options { permit: true, ..Options::default() }).await;
@@ -2857,8 +2726,6 @@ async fn a_wallet_funded_transfer_authorizes_the_wallet_first() {
 
 // Store failures.
 
-/// A take signature that cannot be saved is never submitted (`submitted == false`); a pointer
-/// that cannot be saved after the transfer exists says it reached the server.
 #[tokio::test]
 async fn a_signature_that_cannot_be_saved_is_never_submitted() {
     let t = Taker::with(Options::default(), Journal::new(FlakyStore::failing_save(2))).await;
@@ -2884,7 +2751,6 @@ async fn a_signature_that_cannot_be_saved_is_never_submitted() {
     assert_eq!(ids, vec![json!(CLIENT_ID); 2]);
 }
 
-/// A withdrawal signature that cannot be saved is never sent.
 #[tokio::test]
 async fn a_withdrawal_that_cannot_be_saved_is_never_sent() {
     let t = Taker::with(
@@ -2899,8 +2765,6 @@ async fn a_withdrawal_that_cannot_be_saved_is_never_sent() {
     assert_eq!(t.count(&withdrawal_submission()).await, 0);
 }
 
-/// Callers persist requests to resume them: this JSON is a public format, changed only with a
-/// breaking release.
 #[test]
 fn a_persisted_request_keeps_its_json() {
     let terms = TradeTerms::new(
@@ -2933,8 +2797,6 @@ fn a_persisted_request_keeps_its_json() {
     assert_eq!(serde_json::from_value::<TransferRequest>(pinned).unwrap(), request);
 }
 
-/// A replacement or successor names the transfer it follows in the hyphenated form the SDKs
-/// write, as LaMarge reads it: no other form of the same id.
 #[test]
 fn only_a_hyphenated_id_is_followed() {
     // A form no client id can hold follows nothing either.

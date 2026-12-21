@@ -1,6 +1,5 @@
-//! LaMarge's attestations, checked by a signer that holds a taker's key apart from the app that
-//! asks it: the request it is about to sign is the one LaMarge asks, and a take's terms are the
-//! ones LaMarge committed to.
+//! LaMarge's attestations, for a signer holding a taker's key apart from the app: the request
+//! about to be signed is the one LaMarge asks, and a take's terms are the ones it committed to.
 
 use std::borrow::Cow;
 
@@ -47,8 +46,7 @@ pub const ATTESTERS: Attesters = Attesters {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Attested {
-    /// A take LaMarge commits to `terms`, delivered to `destination`: a wallet's terms name the
-    /// wallet token and the least received.
+    /// A take LaMarge commits to `terms`, delivered to `destination`.
     #[non_exhaustive]
     Take {
         /// The terms, for the signer's own policy: where and how it delivers, how much.
@@ -157,8 +155,8 @@ pub fn request_digest(request: &SignRequest) -> Result<B256, NotAttested> {
             if !shaped {
                 return Err(NEITHER);
             }
-            // The wallet builds the domain separator from the declared `EIP712Domain`; the digest
-            // here from `domain`. They agree only when the declared type is the canonical one.
+            // The wallet hashes the declared `EIP712Domain`, this digest `domain`: they agree only
+            // for the canonical type.
             if let Some(declared) = fields["types"].get("EIP712Domain")
                 && *declared != domain_type(&fields["domain"])
             {
@@ -188,8 +186,7 @@ fn domain_type(domain: &Value) -> Value {
     )
 }
 
-/// A take's terms as the attester signed them, and where the take delivers: a wallet
-/// delivery's carry `destination` `"wallet"` as an eighth field.
+/// A take's attested terms; a wallet delivery's carry `destination` `"wallet"` as an eighth field.
 struct Terms {
     take: B256,
     from: String,
@@ -250,11 +247,9 @@ fn terms(value: &Value) -> Result<Terms, NotAttested> {
     })
 }
 
-/// Whether LaMarge's attester, one of `attesters` (`ATTESTERS.production`, or a local server's
-/// own), asks `address` (the trusted key's own address) to sign `request`, the exact request
-/// about to be signed. A take's attestation also authenticates its terms, returned with its
-/// destination for the signer's own policy, and is refused from `payBy` on. It proves where a
-/// request comes from, never that it should be signed: it fails whenever it is not LaMarge's.
+/// Whether one of `attesters` asks `address` to sign exactly `request`. A take's attestation also
+/// authenticates its terms, returned for the signer's policy, until `payBy`. It proves origin,
+/// never that the request should be signed.
 pub fn verify_attestation(
     request: &SignRequest,
     address: Address,
@@ -331,8 +326,7 @@ pub fn verify_attestation(
     })
 }
 
-/// `r ‖ s ‖ v` in 130 hex digits, `v` 27 or 28 and `s` in the lower half: one encoding per
-/// signature.
+/// `r ‖ s ‖ v` in 130 hex digits, `v` 27 or 28, low `s`: one encoding per signature.
 fn signature(value: Option<&Value>) -> Result<Signature, NotAttested> {
     const BAD: NotAttested = NotAttested("signature");
     let text = value.and_then(Value::as_str).ok_or(BAD)?;

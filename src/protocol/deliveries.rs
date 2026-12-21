@@ -25,9 +25,8 @@ pub(crate) fn lighter_transfer(
 }
 
 /// The envelope Aster relays a checked withdrawal in, for its account `signer` to sign second:
-/// `Message{msg}` at the withdrawal's chain id, `msg` that chain and the fields with its
-/// `signature`, `signatureChainId` (that chain again, the id its `Action` is signed at), then `nonce` (microseconds, now: Aster takes it within a minute) and the
-/// account as both `user` and `signer`.
+/// `Message{msg}` at the withdrawal's chain id. `nonce` is now in microseconds: Aster takes it
+/// within a minute.
 pub(crate) fn aster_withdrawal_envelope(
     typed: &serde_json::Value,
     signature: &crate::types::SignatureBytes,
