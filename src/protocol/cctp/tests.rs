@@ -226,8 +226,12 @@ fn a_wallet_delivery_mints_to_the_callers_recipient_and_never_to_circles_contrac
     let base = order(recorded, recipient);
     let to_base = Ends { from: arbitrum(), to: MoveEndpoint::wallet(8453, CCTP_DOMAINS[2].usdc) };
     let standard = BridgeProvider::CctpStandard;
-    let checked =
-        check_burn(&base, &expect(&to_base, recipient, 103_000_000, 102_000_000), &standard);
+    let theirs = expect(&to_base, recipient, 103_000_000, 102_000_000);
+    // On Base and Ethereum, only the payer's own wallet.
+    let error = check_burn(&base, &theirs, &standard).unwrap_err();
+    assert_eq!((error.kind, error.detail), (VerificationKind::Differs, details::BRIDGE_RECIPIENT));
+    let own = Expectation { payer: recipient, ..theirs };
+    let checked = check_burn(&base, &own, &standard);
     assert_eq!(checked.unwrap().transactions.token, ARBITRUM_USDC);
     // HyperEVM's `CoreDepositWallet` keeps a plain mint forever.
     let to_hyperevm =

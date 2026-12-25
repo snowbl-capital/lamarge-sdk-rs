@@ -4,6 +4,13 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
+### Added
+
+- Moves from the payer's USDC wallet on Base (8453) or Ethereum (1), by Relay to every venue account and by CCTP to Hyperliquid: `RELAY_WALLETS` pins both tokens, now eight. Every quote naming a provider also names `from_base` and `from_ethereum`; a server plans a bridge from those chains only to a client naming them, so earlier versions are never planned one. The `TransactionSender` pays the approval and the deposit in ETH on that chain.
+- Moves to the payer's own USDC wallet on Base or Ethereum, from every origin a bridge leaves, by Relay and, from USDC on another chain, by CCTP. With them the payer's stablecoins go between any two of Ethereum, Arbitrum, Base, Polygon and HyperEVM (USDC) and BSC (USDT). On Base and Ethereum only the payer's own address receives: a move to another is `Verification(Differs)`, `bridge recipient` before anything is asked or signed. Every quote naming a provider also names `to_base` and `to_ethereum`, without which a server plans no bridge there.
+
 ## [0.10.7] - 2026-12-25
 
 ### Changed

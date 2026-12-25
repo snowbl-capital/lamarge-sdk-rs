@@ -40,7 +40,7 @@ async fn every_call_sends_its_terms_with_the_session() {
             ("min_out", "102900000"),
             ("recipient", "3"),
             ("mode", "fast"),
-            ("providers", "relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter"),
+            ("providers", "relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter,from_base,from_ethereum,to_base,to_ethereum"),
         ])
         .bearer();
     served(&server, bare, moves.quote(&query)).await.unwrap();
@@ -56,7 +56,7 @@ async fn every_call_sends_its_terms_with_the_session() {
             ("payer", "0x000000000000000000000000000000000000dead"),
             ("max_fee_bps", "5"),
             ("mode", "cheapest"),
-            ("providers", "relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter"),
+            ("providers", "relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter,from_base,from_ethereum,to_base,to_ethereum"),
         ])
         .bearer();
     let query = query.payer(PAYER).max_fee_bps(Bps::new(5).unwrap()).mode(MoveMode::Cheapest);
@@ -105,9 +105,9 @@ async fn a_narrowed_quote_names_its_providers_only() {
     for (providers, named) in [
         (
             vec![CctpStandard, Relay, Relay],
-            "relay,cctp_standard,relay_from_aster,relay_from_lighter",
+            "relay,cctp_standard,relay_from_aster,relay_from_lighter,from_base,from_ethereum,to_base,to_ethereum",
         ),
-        (vec![CctpFast], "cctp_fast"),
+        (vec![CctpFast], "cctp_fast,from_base,from_ethereum,to_base,to_ethereum"),
         (Vec::new(), ""),
     ] {
         moves.quote(&query.clone().providers(providers)).await.unwrap();

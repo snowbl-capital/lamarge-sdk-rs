@@ -134,6 +134,10 @@ impl BridgeProvider {
     /// Venue origins of a Relay bridge this crate carries out.
     pub(crate) const ORIGINS: [&str; 2] = ["relay_from_aster", "relay_from_lighter"];
 
+    /// Wallet chains without a LaMarge venue this crate bridges from and to, with any provider.
+    pub(crate) const WALLET_CHAINS: [&str; 4] =
+        ["from_base", "from_ethereum", "to_base", "to_ethereum"];
+
     /// `providers` in [`Self::CARRIED`]'s order, each once.
     ///
     /// # Errors
@@ -152,12 +156,16 @@ impl BridgeProvider {
         Self::CARRIED.contains(self) && narrowed.is_none_or(|list| list.contains(self))
     }
 
-    /// A move quote's `providers`: those `narrowed` allows, plus the venue origins with Relay.
+    /// A move quote's `providers`: those `narrowed` allows, plus the venue origins with Relay
+    /// and the wallet chains.
     pub(crate) fn query(narrowed: Option<&[Self]>) -> String {
         let allowed = Self::CARRIED.iter().filter(|provider| provider.allowed(narrowed));
         let mut names: Vec<&str> = allowed.map(Self::as_str).collect();
         if Self::Relay.allowed(narrowed) {
             names.extend(Self::ORIGINS);
+        }
+        if !names.is_empty() {
+            names.extend(Self::WALLET_CHAINS);
         }
         names.join(",")
     }

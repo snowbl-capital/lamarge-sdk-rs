@@ -37,6 +37,15 @@ pub struct BridgeTerms {
     pub(super) payer_account: Option<u64>,
 }
 
+impl From<MoveRecipient> for Recipient {
+    fn from(recipient: MoveRecipient) -> Self {
+        match recipient {
+            MoveRecipient::Address(address) => Self::Address(address),
+            MoveRecipient::LighterAccount { index, .. } => Self::Lighter(index),
+        }
+    }
+}
+
 impl BridgeTerms {
     /// A bridge of `amount_in` (origin base units) for the move `request`. Its floor is its share
     /// of `min_out`, rounded up; an account destination receives the whole output.
@@ -100,10 +109,7 @@ impl BridgeTerms {
             from: &self.from,
             to: &self.to,
             payer: self.payer,
-            recipient: match self.recipient {
-                MoveRecipient::Address(address) => Recipient::Address(address),
-                MoveRecipient::LighterAccount { index, .. } => Recipient::Lighter(index),
-            },
+            recipient: self.recipient.into(),
             amount_in: self.amount_in.get(),
             min_out: self.min_out.get(),
             credit: self.account_credit.map(Amount::get),

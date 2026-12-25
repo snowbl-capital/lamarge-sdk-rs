@@ -1531,7 +1531,7 @@
               "type": "string",
               "example": "relay"
             },
-            "description": "With `mode`: the bridge providers (`BridgeProvider`) the client can carry out, comma-separated; unknown names are ignored, `relay` when omitted. Beside `relay`, `relay_from_aster` (an Aster withdrawal to the payer's BSC wallet, then its deposit) and `relay_from_lighter` (a Lighter transfer to Relay's account, signed by the payer, sent by LaMarge's key) allow a bridge from that venue; without them none is planned."
+            "description": "With `mode`: the bridge providers (`BridgeProvider`) the client can carry out, comma-separated; unknown names are ignored, `relay` when omitted. Beside `relay`, `relay_from_aster` (an Aster withdrawal to the payer's BSC wallet, then its deposit) and `relay_from_lighter` (a Lighter transfer to Relay's account, signed by the payer, sent by LaMarge's key) allow a bridge from that venue. Beside any provider, `from_base` and `from_ethereum` allow one from the payer's USDC wallet on that chain, `to_base` and `to_ethereum` one to it. Without its name, none is planned from or to such an end."
           }
         ],
         "responses": {
@@ -1769,7 +1769,7 @@
             "session": []
           }
         ],
-        "description": "Quotes the external bridge (`provider`, Relay by default) for `amount_in` of the move and returns its order to check and sign. Origins: Hyperliquid or a wallet; with `from_wallet`, the payer's wallet after a withdrawal from Polymarket, GMX or Aster (where LaMarge reads BSC), `origin_fee` that withdrawal's fee; a Lighter account, by a transfer to Relay's account, `origin_fee` Lighter's fee. The move's bridges not `failed`, `expired` or `refunded`, `origin_fee` included, stay within its `amount_in`. The same `client_bridge_id` and terms return the bridge.",
+        "description": "Quotes the external bridge (`provider`, Relay by default) for `amount_in` of the move and returns its order to check and sign. Origins: Hyperliquid or a wallet (on Base or Ethereum, where LaMarge reads that chain); with `from_wallet`, the payer's wallet after a withdrawal from Polymarket, GMX or Aster (where LaMarge reads BSC), `origin_fee` that withdrawal's fee; a Lighter account, by a transfer to Relay's account, `origin_fee` Lighter's fee. The move's bridges not `failed`, `expired` or `refunded`, `origin_fee` included, stay within its `amount_in`. The same `client_bridge_id` and terms return the bridge.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1802,7 +1802,7 @@
             }
           },
           "400": {
-            "description": "`VALIDATION_ERROR`: no bridge leaves this origin (Polymarket, GMX and Aster without `from_wallet`, Aster where LaMarge reads no BSC node, a Lighter payer without an account), `from_wallet` is not a token on the origin's chain, or `origin_fee` comes without `from_wallet` from a venue other than Lighter, or is missing from Lighter; `reason` `unsupported` when the bridge provider refuses the route.",
+            "description": "`VALIDATION_ERROR`: no bridge leaves this origin (Polymarket, GMX and Aster without `from_wallet`, Aster, or a wallet on Base or Ethereum, where LaMarge reads no node of its chain, a Lighter payer without an account), no bridge reaches a Base or Ethereum wallet where LaMarge reads no node of that chain, `from_wallet` is not a token on the origin's chain, or `origin_fee` comes without `from_wallet` from a venue other than Lighter, or is missing from Lighter; `reason` `unsupported` when the bridge provider refuses the route.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6969,7 +6969,7 @@
               "integer",
               "null"
             ],
-            "description": "With `wallet`: 999 (USDC), 137 (pUSD or native USDC), 42161 (USDC) or 56 (USDT)."
+            "description": "With `wallet`: 999 (USDC), 137 (pUSD or native USDC), 42161 (USDC), 56 (USDT), 8453 (Base, USDC) or 1 (Ethereum, USDC); to those last two, `recipient` is the `payer`."
           },
           "token": {
             "oneOf": [
@@ -7019,7 +7019,7 @@
           },
           "recipient": {
             "type": "string",
-            "description": "An address; on `to: lighter`, the Lighter account index, which the client checks on Lighter."
+            "description": "An address; on `to: lighter`, the Lighter account index, which the client checks on Lighter. In an account other than the caller's own linked one, only a bridge delivers."
           },
           "max_fee_bps": {
             "$ref": "#/components/schemas/FeeBps"

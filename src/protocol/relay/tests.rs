@@ -82,7 +82,7 @@ fn order_id(case: &Value) -> B256 {
 fn order_ids_are_relays() {
     let vectors = vectors();
     let cases = vectors["cases"].as_object().unwrap();
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 32);
     for (name, case) in cases {
         assert_eq!(relay_order_id(&case["order"]), Ok(order_id(case)), "{name}");
     }
@@ -121,7 +121,7 @@ fn every_requested_order_is_accepted() {
         assert_eq!(checked.id, order_id(case), "{name}");
         accepted += 1;
     }
-    assert_eq!(accepted, 8);
+    assert_eq!(accepted, 32);
 }
 
 /// `case`'s order edited by `edit` is refused with `detail`, under `terms` edited by `adjust`.
@@ -280,16 +280,59 @@ fn terms_the_order_does_not_meet_are_refused() {
     assert_eq!(unreadable.unwrap_err().kind, VerificationKind::Differs);
 }
 
+/// "a delivery to a wallet on another chain that differs".
+#[test]
+fn a_delivery_to_a_wallet_on_another_chain_is_pinned() {
+    for (name, decimals) in [
+        ("arbitrum_to_base", 6),
+        ("bsc_to_base", 6),
+        ("base_to_ethereum", 6),
+        ("bsc_to_ethereum", 6),
+        ("ethereum_to_bsc", 18),
+    ] {
+        // The floor is counted in the delivered token's own decimals.
+        let floor = |units: u64| U256::from(units) * U256::from(10u8).pow(U256::from(decimals));
+        let case = case(name);
+        let mut terms = Terms::of(&case);
+        terms.min_out = floor(95);
+        let checked = check_bridge_order(&case["order"], &terms.expectation(), NOW).unwrap();
+        assert_eq!(checked.id, order_id(&case), "{name}");
+        let low = refused(name, |_| {}, |t| t.min_out = floor(101));
+        assert_eq!(low, differs(details::ORDER_MINIMUM), "{name}");
+        let paid = |field: &'static str| {
+            let edit = move |o: &mut Value| o["output"]["payments"][0][field] = json!(OTHER);
+            refused(name, edit, |_| {})
+        };
+        assert_eq!(paid("recipient"), differs(details::ORDER_RECIPIENT), "{name}");
+        assert_eq!(paid("currency").kind, VerificationKind::Differs, "{name}");
+        let elsewhere = refused(name, |o| o["output"]["chainId"] = json!("polygon"), |_| {});
+        assert_eq!(elsewhere.kind, VerificationKind::Differs, "{name}");
+        // Even an order that pays whom the caller names: on Base and Ethereum, only the payer.
+        if decimals == 6 {
+            let theirs = refused(
+                name,
+                |o| o["output"]["payments"][0]["recipient"] = json!(OTHER),
+                |t| t.recipient = Recipient::Address(OTHER),
+            );
+            assert_eq!(theirs, differs(details::BRIDGE_RECIPIENT), "{name}");
+        }
+    }
+}
+
 #[test]
 fn the_deposit_and_approval_equal_relays() {
+    for (name, chain) in [("arbitrum", 42161), ("base", 8453), ("ethereum", 1)] {
+        let case = case(&format!("{name}_to_hyperliquid"));
+        let origin = relay_endpoint(&Terms::of(&case).from, true).unwrap();
+        let built = bridge_transactions(order_id(&case), origin, PAYER, U256::from(100_000_000u64))
+            .unwrap();
+        let step =
+            |name: &str| case["relay_steps"][name].as_str().unwrap().parse::<Bytes>().unwrap();
+        assert_eq!(built.deposit, step("deposit"), "{name}");
+        assert_eq!(built.approve, step("approve"), "{name}");
+        assert_eq!((built.chain_id, Some(built.token)), (chain, origin.token()), "{name}");
+    }
     let case = case("arbitrum_to_hyperliquid");
-    let origin = relay_endpoint(&Terms::of(&case).from, true).unwrap();
-    let built =
-        bridge_transactions(order_id(&case), origin, PAYER, U256::from(100_000_000u64)).unwrap();
-    let step = |name: &str| case["relay_steps"][name].as_str().unwrap().parse::<Bytes>().unwrap();
-    assert_eq!(built.deposit, step("deposit"));
-    assert_eq!(built.approve, step("approve"));
-    assert_eq!((built.chain_id, Some(built.token)), (42161, origin.token()));
     assert!(bridge_transactions(order_id(&case), &HYPERCORE, PAYER, U256::from(1u8)).is_none());
 }
 
@@ -375,8 +418,18 @@ fn units_convert_with_pinned_decimals() {
         relay_endpoint(&pusd, true).unwrap().currency,
         relay_endpoint(&native, true).unwrap().currency
     );
-    let mainnet = MoveEndpoint::wallet(1, address!("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"));
-    assert_eq!(relay_endpoint(&mainnet, true), Err(unsupported(details::BRIDGE_WALLET)));
+    // Base and Ethereum USDC, each on its own chain.
+    let base = address!("833589fcd6edb6e08f4c7c32d4f71b54bda02913");
+    let ethereum = address!("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+    for (chain, token, other) in [(8453, base, ethereum), (1, ethereum, base)] {
+        let refused = Err(unsupported(details::BRIDGE_WALLET));
+        let wallet = MoveEndpoint::wallet(chain, token);
+        for origin in [true, false] {
+            let end = relay_endpoint(&wallet, origin).unwrap();
+            assert_eq!((end.chain_id, end.token(), end.units), (chain, Some(token), 6));
+            assert_eq!(relay_endpoint(&MoveEndpoint::wallet(chain, other), origin), refused);
+        }
+    }
     let lighter = MoveEndpoint::account(&VenueId::Lighter);
     assert_eq!(relay_endpoint(&lighter, true), Ok(&LIGHTER));
     assert_eq!(relay_endpoint(&lighter, false), Ok(&LIGHTER));

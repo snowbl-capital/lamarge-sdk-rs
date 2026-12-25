@@ -252,7 +252,7 @@ fn never_paid(fills: &[Fill]) -> bool {
             .all(|fill| fill.state == FillState::Expired && fill.payment_leg == PaymentLeg::None)
 }
 
-/// An account's venue, or the escrow venue on a wallet's chain (none on BSC).
+/// An account's venue, or the escrow venue on a wallet's chain (none on BSC, Base or Ethereum).
 fn move_venue(endpoint: &MoveEndpoint) -> Option<VenueId> {
     if endpoint.venue == MoveVenue::Wallet {
         return [VenueId::Hyperliquid, VenueId::Polymarket, VenueId::Gmx].into_iter().find(
@@ -310,10 +310,12 @@ impl Session {
     ///
     /// [`Error::InvalidRequest`] when the move's id was planned with other terms or names an
     /// unsupported provider; `Verification(Differs)` when the quote does not add up to `amount_in`
-    /// or takes a provider outside the narrowing.
+    /// or takes a provider outside the narrowing, or when a move to a Base or Ethereum wallet pays
+    /// another than its payer.
     pub async fn move_plan(&self, request: &MoveFundsRequest) -> Result<MovePlan> {
         let narrowed = request.providers.as_deref().map(BridgeProvider::narrowing).transpose()?;
         let terms = &request.terms;
+        relay::check_own_wallet(&terms.to, terms.payer, request.recipient.into())?;
         let key = self.record_key(&format!("move:{}:plan", terms.client_move_id));
         let _turn = self.journal().lock(&key).await;
         let pinned = self.record_key(&format!("move:{}:request", terms.client_move_id));

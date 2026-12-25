@@ -18,7 +18,7 @@ use crate::{
         relay::{bridge_authorization, bridge_send_asset, relay_order_id},
     },
     store::{Journal, MemoryStore},
-    testing::{NOW, harness::*, json::fixture, time},
+    testing::{NOW, OTHER, harness::*, json::fixture, time},
     types::EscrowEnvironment,
 };
 
@@ -269,7 +269,7 @@ impl Api {
             }
             ("GET", "funding") => {
                 return ok(json!({
-                    "owner": self.request["payer"], "token": ARBITRUM_USDC,
+                    "owner": self.request["payer"], "token": self.bridges[at]["from"]["token"],
                     "spender": format!("{:#x}", self.spender),
                     "balance": self.balance.to_string(), "allowance": self.allowance.to_string(),
                     "block": 1, "observed_at": time(0),
@@ -358,30 +358,41 @@ impl TransactionSender for Wallet {
 }
 
 /// A CCTP bridge's `order.data` as the server writes it, as `mock.test.ts`'s `cctpOrder()`: a fast
-/// burn of `amount` from Arbitrum into the recipient's `HyperCore` perps, 0.2 USDC of fee at most.
+/// burn of `amount` from `from` into the recipient's `HyperCore` perps, or wallet where the move
+/// delivers to one, 0.2 USDC of fee at most.
 fn burn(from: &Value, request: &Value, amount: u64) -> Value {
-    assert_eq!(from["chain_id"], ARBITRUM);
+    let (chain, token) = (&from["chain_id"], &from["token"]);
+    let domain =
+        |chain: &Value| cctp::CCTP_DOMAINS.iter().find(|d| *chain == d.chain_id).unwrap().domain;
+    let to = &request["to"];
+    let hypercore = to["venue"] == "hyperliquid";
+    let (source, destination) =
+        (domain(chain), if hypercore { 19 } else { domain(&to["chain_id"]) });
     let recipient: Address = request["recipient"].as_str().unwrap().parse().unwrap();
     let terms = cctp::CctpBurn {
-        source_domain: 3,
-        destination_domain: 19,
+        source_domain: source,
+        destination_domain: destination,
         amount: U256::from(amount),
         max_fee: U256::from(200_000u32),
         threshold: 1000,
         recipient,
-        dex: Some(0),
+        dex: hypercore.then_some(0),
     };
+    let (mint, caller) =
+        if hypercore { (cctp::FORWARDER, cctp::FORWARDER) } else { (recipient, Address::ZERO) };
+    let hook = cctp::cctp_hook_data(terms.dex.map(|dex| (recipient, dex))).unwrap();
     let approve = cctp::approve(U256::from(amount));
     let lower = |address: Address| format!("{address:#x}");
     json!({
-        "source_domain": 3, "destination_domain": 19, "messenger": lower(cctp::TOKEN_MESSENGER),
-        "burn_token": ARBITRUM_USDC, "amount": amount.to_string(), "max_fee": "200000",
-        "min_finality_threshold": 1000, "recipient": lower(recipient), "hypercore_dex": 0,
-        "mint_recipient": lower(cctp::FORWARDER), "destination_caller": lower(cctp::FORWARDER),
-        "hook_data": hex::encode_prefixed(cctp::cctp_hook_data(Some((recipient, 0))).unwrap()),
+        "source_domain": source, "destination_domain": destination,
+        "messenger": lower(cctp::TOKEN_MESSENGER),
+        "burn_token": token, "amount": amount.to_string(), "max_fee": "200000",
+        "min_finality_threshold": 1000, "recipient": lower(recipient), "hypercore_dex": terms.dex,
+        "mint_recipient": lower(mint), "destination_caller": lower(caller),
+        "hook_data": hex::encode_prefixed(hook),
         "transactions": [
-            {"chain_id": ARBITRUM, "to": ARBITRUM_USDC, "data": hex::encode_prefixed(approve)},
-            {"chain_id": ARBITRUM, "to": lower(cctp::TOKEN_MESSENGER),
+            {"chain_id": chain, "to": token, "data": hex::encode_prefixed(approve)},
+            {"chain_id": chain, "to": lower(cctp::TOKEN_MESSENGER),
              "data": hex::encode_prefixed(cctp::cctp_burn_data(&terms).unwrap())},
         ],
     })
@@ -574,7 +585,9 @@ fn an_endpoint_maps_to_its_accounts_venue_or_the_escrow_venue_on_its_wallets_cha
     let arbitrum = MoveEndpoint::wallet(ARBITRUM, ARBITRUM_USDC.parse().unwrap());
     assert_eq!(move_venue(&arbitrum), Some(VenueId::Gmx));
     assert_eq!(move_venue(&MoveEndpoint::wallet(137, Address::ZERO)), Some(VenueId::Polymarket));
-    assert_eq!(move_venue(&MoveEndpoint::wallet(56, Address::ZERO)), None);
+    for chain in [56, 8453, 1] {
+        assert_eq!(move_venue(&MoveEndpoint::wallet(chain, Address::ZERO)), None);
+    }
 }
 
 #[test]
@@ -654,6 +667,122 @@ async fn a_wallet_bridge_approves_when_short_fences_then_sends_and_reports_its_d
 
     closed(s.run().await);
     assert_eq!(s.sent().len(), 2, "nothing is sent again");
+}
+
+/// Base and Ethereum, where LaMarge has no venue: Relay's deposit of a live order, then CCTP's burn.
+#[tokio::test]
+async fn a_move_from_a_base_or_ethereum_wallet_deposits_or_burns_there() {
+    for (chain, token, order) in [
+        (8453, "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "base_to_hyperliquid"),
+        (1, "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "ethereum_to_hyperliquid"),
+    ] {
+        for provider in ["relay", "cctp_fast"] {
+            let from = json!({"venue": "wallet", "chain_id": chain, "token": token});
+            let mut plan = quote(None, Some(HUNDRED), 0, None);
+            plan["bridge"]["provider"] = json!(provider);
+            let ends = (from, json!({"venue": "hyperliquid"}));
+            let s = Scenario::new(ends, (HUNDRED, 90_000_000), plan, order, None).await;
+            let spender = match provider {
+                "relay" => relay::DEPOSITORY,
+                _ => cctp::TOKEN_MESSENGER,
+            };
+            s.edit(|api| api.spender = spender);
+            closed(s.run().await);
+            let [approve, deposit] = s.sent().try_into().unwrap();
+            assert_eq!((approve.chain_id, approve.to), (chain, token.parse().unwrap()));
+            assert_eq!((deposit.chain_id, deposit.to), (chain, spender), "{provider}");
+            let [bridge] = s.bridges().try_into().unwrap();
+            assert_eq!(bridge["origin_txs"], json!([format!("{HASH:#x}")]));
+        }
+    }
+}
+
+/// A burn into the Hyperliquid account the move names, another's than the payer's; one rebuilt
+/// for any other account is never sent.
+#[tokio::test]
+async fn a_burn_pays_the_hyperliquid_account_the_move_names_and_no_other() {
+    let mut plan = quote(None, Some(HUNDRED), 0, None);
+    plan["bridge"]["provider"] = json!("cctp_fast");
+    let to_other = |mut s: Scenario| {
+        let account = MoveRecipient::Address(OTHER);
+        s.edit(|api| {
+            api.spender = cctp::TOKEN_MESSENGER;
+            api.request["recipient"] = json!(account.wire());
+        });
+        s.request.terms.recipient = account.wire();
+        s.request.recipient = account;
+        s
+    };
+    let diverted = to_other(Scenario::from_wallet(plan.clone()).await);
+    let payer = json!(format!("{:#x}", diverted.harness.address()));
+    diverted.edit(|api| api.burn_patch = Some(("recipient", payer)));
+    let Err(error) = diverted.run().await else { panic!("a burn paying another account ran") };
+    assert!(format!("{error:?}").contains(details::BURN_RECIPIENT), "{error:?}");
+    assert!(diverted.sent().is_empty());
+
+    let s = to_other(Scenario::from_wallet(plan).await);
+    closed(s.run().await);
+    let [_, sent] = s.sent().try_into().unwrap();
+    let expected = cctp::CctpBurn {
+        source_domain: 3,
+        destination_domain: 19,
+        amount: U256::from(HUNDRED),
+        max_fee: U256::from(200_000u32),
+        threshold: 1000,
+        recipient: OTHER,
+        dex: Some(0),
+    };
+    assert_eq!(sent.data, cctp::cctp_burn_data(&expected).unwrap());
+}
+
+/// The payer's USDC to its own address on another chain: Relay's deposit of a live order, into
+/// USDT on BSC too, or CCTP's burn.
+#[tokio::test]
+async fn a_move_between_two_wallets_deposits_or_burns_on_the_first() {
+    let usdc = |chain: u64| {
+        let token = cctp::CCTP_DOMAINS.iter().find(|d| d.chain_id == chain).unwrap().usdc;
+        json!({"venue": "wallet", "chain_id": chain, "token": token})
+    };
+    let bsc = json!({"venue": "wallet", "chain_id": 56,
+        "token": "0x55d398326f99059ff775485246999027b3197955"});
+    for (from, to, order, min_out, provider) in [
+        (ARBITRUM, usdc(8453), "arbitrum_to_base", 90_000_000, "relay"),
+        (8453, usdc(1), "base_to_ethereum", 90_000_000, "relay"),
+        (1, bsc, "ethereum_to_bsc", 9_000_000_000_000_000_000, "relay"),
+        (ARBITRUM, usdc(8453), "arbitrum_to_base", 90_000_000, "cctp_fast"),
+        (1, usdc(ARBITRUM), "ethereum_to_base", 90_000_000, "cctp_fast"),
+    ] {
+        let mut plan = quote(None, Some(HUNDRED), 0, None);
+        plan["bridge"]["provider"] = json!(provider);
+        let ends = (usdc(from), to);
+        let s = Scenario::new(ends, (HUNDRED, min_out), plan, order, None).await;
+        let spender = if provider == "relay" { relay::DEPOSITORY } else { cctp::TOKEN_MESSENGER };
+        s.edit(|api| api.spender = spender);
+        closed(s.run().await);
+        let [approve, deposit] = s.sent().try_into().unwrap();
+        assert_eq!((approve.chain_id, deposit.chain_id), (from, from), "{order}");
+        assert_eq!(deposit.to, spender, "{order} {provider}");
+        assert_eq!(s.bridges().len(), 1);
+    }
+}
+
+/// On Base and Ethereum only the payer's own wallet receives: nothing is asked or journalled for
+/// another, the venue's withdrawal included.
+#[tokio::test]
+async fn a_move_to_another_wallet_on_base_or_ethereum_never_starts() {
+    for from in [json!({"venue": "hyperliquid"}), arbitrum_wallet()] {
+        let to = json!({"venue": "wallet", "chain_id": 8453,
+            "token": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"});
+        let plan = quote(None, Some(HUNDRED), 0, None);
+        let mut s =
+            Scenario::new((from, to), (HUNDRED, 90_000_000), plan, "arbitrum_to_base", None).await;
+        let stranger = MoveRecipient::Address(OTHER);
+        s.request.terms.recipient = stranger.wire();
+        s.request.recipient = stranger;
+        let Err(error) = s.run().await else { panic!("a move paying another wallet ran") };
+        assert!(format!("{error:?}").contains(details::BRIDGE_RECIPIENT), "{error:?}");
+        assert!(s.sent().is_empty() && s.bridges().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -942,7 +1071,9 @@ async fn the_first_quotes_mode_is_asked_once_and_the_plan_keeps_its_provider() {
     let providers = asked[0].url.query_pairs().find(|(name, _)| name == "providers");
     assert_eq!(
         providers.map(|(_, value)| value.into_owned()).as_deref(),
-        Some("relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter")
+        Some(
+            "relay,cctp_fast,cctp_standard,relay_from_aster,relay_from_lighter,from_base,from_ethereum,to_base,to_ethereum"
+        )
     );
     // A request persisted before the mode was named still reads, without one.
     let mut persisted = serde_json::to_value(&s.request).unwrap();
@@ -1038,7 +1169,13 @@ async fn a_moves_narrowing_is_journalled_with_its_plan_which_a_later_run_keeps()
         .filter_map(|request| request.url.query_pairs().find(|(name, _)| name == "providers"))
         .map(|(_, value)| value.into_owned())
         .collect();
-    assert_eq!(named, ["cctp_fast", "relay,cctp_standard,relay_from_aster,relay_from_lighter"]);
+    assert_eq!(
+        named,
+        [
+            "cctp_fast,from_base,from_ethereum,to_base,to_ethereum",
+            "relay,cctp_standard,relay_from_aster,relay_from_lighter,from_base,from_ethereum,to_base,to_ethereum"
+        ]
+    );
     // Every later run keeps it, whatever it names: none, another, or none at all, Relay's
     // bridge included.
     for other in [s.request.clone(), narrowed(vec![CctpFast])] {

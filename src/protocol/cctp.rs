@@ -14,7 +14,7 @@ use super::{
     },
     eip712::address_text,
     hyperliquid,
-    relay::{Expectation, Recipient, Transactions},
+    relay::{Expectation, Recipient, Transactions, check_own_wallet},
 };
 use crate::{
     error::VerificationError,
@@ -229,6 +229,7 @@ pub(crate) fn check_burn(
     if expect.from.venue != MoveVenue::Wallet {
         return Err(unsupported(details::BRIDGE_ORIGIN));
     }
+    check_own_wallet(expect.to, expect.payer, expect.recipient)?;
     let source = usdc_wallet(expect.from.chain_id, expect.from.token)
         .ok_or(unsupported(details::BRIDGE_ORIGIN))?;
     let hypercore = expect.to.venue == MoveVenue::Hyperliquid;

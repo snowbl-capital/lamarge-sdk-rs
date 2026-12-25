@@ -248,6 +248,7 @@ pub(crate) const DIRECT_RECIPIENT: &str = "direct recipient";
 /// or one encoded otherwise than the SDK builds it.
 pub(crate) const DIRECT_TRANSACTION: &str = "direct transaction";
 pub(crate) const BRIDGE_WALLET: &str = "bridge wallet";
+pub(crate) const BRIDGE_RECIPIENT: &str = "bridge recipient";
 /// The bridge's origin is not one a bridge debits (`HyperCore` or a wallet), or not the one the
 /// call signs or sends from.
 pub(crate) const BRIDGE_ORIGIN: &str = "bridge origin";
