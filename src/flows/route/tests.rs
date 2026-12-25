@@ -61,7 +61,7 @@ fn owned_by(value: &Value, owner: Address) -> Value {
 }
 
 /// A transfer intent: the fixture's, cleared of what a route's transfers don't carry.
-fn intent(patch: &Value) -> Value {
+pub(in crate::flows) fn intent(patch: &Value) -> Value {
     let mut intent = fixture("transfer_page")["data"][0].clone();
     for field in [
         "move_id",
@@ -93,7 +93,13 @@ fn intent(patch: &Value) -> Value {
 }
 
 /// A settled fill `id` of take `take`, claimed into `destination` on `to`.
-fn settled(take: &str, id: &str, (from, to): (&str, &str), out: &str, destination: &str) -> Value {
+pub(in crate::flows) fn settled(
+    take: &str,
+    id: &str,
+    (from, to): (&str, &str),
+    out: &str,
+    destination: &str,
+) -> Value {
     let mut fill = fixtures::fill(from, to, out, out);
     fill["id"] = json!(id);
     fill["take_id"] = json!(take);
@@ -529,16 +535,38 @@ async fn what_a_closed_route_leaves_continues_from_the_escrow_for_its_share() {
 }
 
 #[tokio::test]
-async fn with_keep_floor_a_continuation_asks_the_whole_floor() {
+async fn with_keep_floor_a_continuation_asks_what_the_floor_still_lacks() {
+    // The route's own second take delivered nothing, half the floor, then more than all of it.
+    for (delivered, asked) in [("0", "1900000"), ("900000", "1000000"), ("1990000", "950000")] {
+        let mocked = Mocked::with(|state| {
+            held(state, "closed");
+            state.first["continuable"] = json!("1000000");
+            state.fills[1].1[0]["amount_out"] = json!(delivered);
+        })
+        .await;
+        let request = request(mocked.harness.address()).grouped(true).keep_floor(true);
+        mocked.session.route(&request).await.unwrap();
+        let [continuation] = mocked.continuation_bodies().await.try_into().unwrap();
+        assert_eq!(continuation["min_out"], asked, "{delivered} delivered");
+        // Run again: followed on the same floor.
+        mocked.session.route(&request).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn with_keep_floor_a_second_take_under_the_floor_aborts_with_nothing_signed() {
+    // Planned on 2.1, it pays the 2 delivered: 1.99 covers its share of the floor, not 1.995.
     let mocked = Mocked::with(|state| {
-        held(state, "closed");
-        state.first["continuable"] = json!("1000000");
+        state.first["then"]["amount_in"] = json!("2100000");
+        state.first["then"]["min_out"] = json!("1995000");
     })
     .await;
-    let request = request(mocked.harness.address()).grouped(true).keep_floor(true);
-    mocked.session.route(&request).await.unwrap();
-    let [continuation] = mocked.continuation_bodies().await.try_into().unwrap();
-    assert_eq!(continuation["min_out"], "1900000");
+    let mut request = request(mocked.harness.address()).grouped(true).keep_floor(true);
+    request.then = RouteLeg::new(amount(2_100_000), amount(1_995_000));
+    let error = mocked.session.route(&request).await.unwrap_err();
+    assert_eq!(not_committed(&error), RouteNotCommitted::Unavailable);
+    assert_eq!(mocked.signed(), 0);
+    assert_eq!(mocked.state.lock().unwrap().aborts, 1);
 }
 
 #[tokio::test]

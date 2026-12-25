@@ -14,7 +14,7 @@ CI also builds at the MSRV (`cargo hack --rust-version check --all-features --lo
 
 | File | Authority |
 | --- | --- |
-| `openapi.json` | the API's public contract |
+| `openapi.json` | the API's public contract, added at each release |
 | `lighter.json` | Lighter's signing vectors, which the server's port also passes |
 | `server-typed-data.json` | the server's typed-data builders |
 | `eip712.json` | viem's digests of those typed data, as the TypeScript SDK signs them |

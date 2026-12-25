@@ -402,7 +402,9 @@ async fn run(
     sender: Option<&dyn TransactionSender>,
 ) -> Result<TransferOutcome> {
     validate(request)?;
-    let gmx_margin = !request.terms.wallet_funding() && request.terms.from == VenueId::Gmx;
+    // A delivery kept in escrow pays from there: nothing leaves the GMX Account.
+    let gmx_margin =
+        !request.terms.wallet_funding() && request.terms.from == VenueId::Gmx && !request.kept;
     if (request.conversion.is_some() || gmx_margin) && sender.is_none() {
         return Err(Error::TransactionSenderRequired);
     }

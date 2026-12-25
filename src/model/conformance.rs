@@ -18,14 +18,46 @@ use serde_json::Value;
 use super::*;
 use crate::{testing::json::fixture, types::SetupStepKind};
 
-/// The public spec, read once (`tests/vectors/openapi.json`; JSON parses as YAML).
+/// The public spec, read once: from `LaMarge`'s OpenAPI file in its repository, or in the mirror from
+/// the copy of its release (JSON parses as YAML).
 pub(crate) fn spec() -> &'static Value {
     static SPEC: OnceLock<Value> = OnceLock::new();
     SPEC.get_or_init(|| {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/openapi.json");
+        let upstream =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/api/api-reference/openapi.yaml");
+        let copy = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/openapi.json");
+        let path = if std::path::Path::new(upstream).exists() { upstream } else { copy };
         let text = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{path}: {error}"));
-        serde_saphyr::from_str(&text).unwrap_or_else(|error| panic!("{path}: {error}"))
+        public(serde_saphyr::from_str(&text).unwrap_or_else(|error| panic!("{path}: {error}")))
     })
+}
+
+/// Drops the operations hidden from the docs (`x-excluded`) and the schemas only they reach, as the
+/// mirror's copy does: a model of one would pass here and fail there.
+fn public(mut spec: Value) -> Value {
+    for item in spec["paths"].as_object_mut().expect("paths").values_mut() {
+        let item = item.as_object_mut().expect("path item");
+        item.retain(|_, operation| operation.get("x-excluded") != Some(&Value::Bool(true)));
+    }
+    let mut reached = BTreeSet::new();
+    let mut pending = vec![&spec["paths"]];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Object(map) => {
+                if let Some(pointer) = map.get("$ref").and_then(Value::as_str)
+                    && reached.insert(pointer.to_owned())
+                {
+                    pending.extend(spec.pointer(pointer.trim_start_matches('#')));
+                }
+                pending.extend(map.values());
+            }
+            Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    let schemas = spec["components"]["schemas"].as_object_mut().expect("components.schemas");
+    schemas.retain(|name, _| reached.contains(&format!("#/components/schemas/{name}")));
+    spec
 }
 
 /// Implemented by open enums: whether a parsed value is a known variant.
@@ -720,6 +752,21 @@ fn reachable_objects() -> BTreeSet<String> {
 
 fn failures<T>(items: &[T], check: impl Fn(&T) -> Result<(), String>) -> Vec<String> {
     items.iter().filter_map(|item| check(item).err()).collect()
+}
+
+#[test]
+fn hidden_operations_and_their_schemas_are_dropped() {
+    let answer = |name: &str| serde_json::json!({"$ref": format!("#/components/schemas/{name}")});
+    let spec = public(serde_json::json!({
+        "paths": {"/v1/a": {
+            "get": {"operationId": "kept", "responses": {"200": answer("Kept")}},
+            "post": {"operationId": "hidden", "x-excluded": true, "responses": {"200": answer("Hidden")}},
+        }},
+        "components": {"schemas": {"Kept": {"items": answer("Nested")}, "Nested": {}, "Hidden": {}}},
+    }));
+    let keys = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&spec["paths"]["/v1/a"]), ["get"]);
+    assert_eq!(keys(&spec["components"]["schemas"]), ["Kept", "Nested"]);
 }
 
 #[test]

@@ -16,7 +16,7 @@ use super::{
     DirectOutcome, DirectWait, PendingReason, Recipient, RouteLeg, RouteOutcome, RouteRequest,
     TradeTerms, TransferOutcome, TransferRequest, client_id,
     conversion::ConversionTerms,
-    direct, poll_until, records, take,
+    direct, groupable, poll_until, records, take,
     transfer::{TransferOut, TransferPointer, transfer_out_key, unsigned_reservation},
 };
 use crate::{
@@ -25,8 +25,8 @@ use crate::{
     deployments,
     model::{
         ArrivalState, BridgeFees, BridgeProvider, BridgeState, BridgeUnavailable, ConversionState,
-        DirectState, Funding, Move, MoveCandidate, MoveEndpoint, MoveMode, MoveVenue, Route,
-        TransferIntent, WithdrawalState,
+        DirectState, Fill, FillState, Funding, Move, MoveCandidate, MoveEndpoint, MoveMode,
+        MoveVenue, PaymentLeg, Route, TransferIntent, WithdrawalState,
     },
     protocol::{
         aster,
@@ -244,6 +244,14 @@ fn dismissable(intent: &TransferIntent) -> bool {
         && !converting
 }
 
+/// Whether no payment of a take executed, and none can any more.
+fn never_paid(fills: &[Fill]) -> bool {
+    !fills.is_empty()
+        && fills
+            .iter()
+            .all(|fill| fill.state == FillState::Expired && fill.payment_leg == PaymentLeg::None)
+}
+
 /// An account's venue, or the escrow venue on a wallet's chain (none on BSC).
 fn move_venue(endpoint: &MoveEndpoint) -> Option<VenueId> {
     if endpoint.venue == MoveVenue::Wallet {
@@ -403,6 +411,10 @@ impl Session {
     /// wallet. A LaMarge part that ends unpaid frees its share: what reached the wallet is bridged,
     /// what stayed at the origin is unallocated as `lamarge_unpaid`.
     ///
+    /// A route from Lighter or Aster is signed at once ([`RouteRequest::grouped`]), its delivery
+    /// between kept in escrow; one LaMarge cannot group goes leg by leg, except through GMX, whose
+    /// second take would need the payer's own `transferOut` and its gas: it ends unpaid.
+    ///
     /// `sender` sends the wallet's transactions. Running the same request again resumes: nothing is
     /// paid or signed twice.
     ///
@@ -512,6 +524,8 @@ enum AsterOut {
 enum Stop {
     Wait(MoveWait),
     Failed(Error),
+    /// Its route was committed and its first payment never executed: nothing left the origin.
+    Unpaid,
 }
 
 impl MoveRun<'_> {
@@ -553,8 +567,8 @@ impl MoveRun<'_> {
             match self.lamarge(&plan, route, &current).await {
                 Ok(()) => {}
                 Err(Stop::Wait(reason)) => return Ok(Self::pending(move_id, reason)),
-                Err(Stop::Failed(error)) => {
-                    let withdrawn = match self.release(move_id, error).await {
+                Err(stop) => {
+                    let withdrawn = match self.release(move_id, stop).await {
                         Ok(withdrawn) => withdrawn,
                         Err(Error::QuoteUnavailable(_)) => {
                             return Ok(Self::pending(move_id, MoveWait::Route));
@@ -722,8 +736,9 @@ impl MoveRun<'_> {
                 if let Some(bps) = terms.max_fee_bps {
                     then = then.max_fee_bps(bps);
                 }
+                let grouped = groupable(&from, &first.to).then_some(&first.to);
                 let mut ask = RouteRequest::new(
-                    id,
+                    id.clone(),
                     (from, first.to.clone(), to),
                     route.amount_in,
                     Amount::new(first_least),
@@ -741,7 +756,12 @@ impl MoveRun<'_> {
                 if let Some(conversion) = conversion {
                     ask = ask.conversion(conversion);
                 }
-                match session.route_with(&ask, None, self.sender).await {
+                match self.route(&id, ask, grouped).await {
+                    Ok(RouteOutcome::Settled { first_fills, .. })
+                        if grouped.is_some() && never_paid(&first_fills) =>
+                    {
+                        return Err(Stop::Unpaid);
+                    }
                     Ok(RouteOutcome::Settled { first, .. }) => first.id,
                     Ok(RouteOutcome::Pending { reason, .. }) => {
                         return Err(Stop::Wait(MoveWait::Transfer(reason)));
@@ -770,9 +790,51 @@ impl MoveRun<'_> {
             .ok_or(Stop::Wait(MoveWait::Payment))
     }
 
-    /// What LaMarge's part moved to the wallet once every transfer ended unpaid; otherwise `error`.
-    /// Unfunded, untaken transfers are cancelled first.
-    async fn release(&self, move_id: MoveId, error: Error) -> Result<Amount> {
+    /// Runs LaMarge's route `id`, signed at once when `grouped` names the venue between: see
+    /// [`Session::move_funds_with`]. One already running leg by leg goes on so.
+    async fn route(
+        &self,
+        id: &ClientId,
+        ask: RouteRequest,
+        grouped: Option<&VenueId>,
+    ) -> Result<RouteOutcome> {
+        let session = self.session;
+        // A grouped route writes no pointer: its first transfer is never run alone.
+        let pointer = session.record_key(&format!("transfer:{id}"));
+        let leg_by_leg =
+            records::load::<TransferPointer>(session.journal(), &pointer).await?.is_some();
+        let Some(via) = grouped.filter(|_| !leg_by_leg) else {
+            return session.route_with(&ask, None, self.sender).await;
+        };
+        let grouped = ask.clone().grouped(true);
+        let outcome = session.route_with(&grouped, None, self.sender).await;
+        let Err(Error::RouteNotCommitted { transfer, reason, .. }) = &outcome else {
+            return outcome;
+        };
+        tracing::info!(%transfer, %reason, %via, "route not signed at once");
+        if *via != VenueId::Gmx {
+            return session.route_with(&ask, None, self.sender).await;
+        }
+        if let Some(take) = session.transfers().get(*transfer).await?.take_id {
+            let fills = session.takes().get(take).await?.take.fills;
+            // Signed alone, by a run whose journal is lost: only leg by leg goes on.
+            if !fills.iter().all(|fill| fill.signed_at.is_none() && unsigned_reservation(fill)) {
+                return session.route_with(&ask, None, self.sender).await;
+            }
+            // Released now rather than at its expiry, so that the move ends on this run.
+            if fills.iter().any(|fill| fill.state != FillState::Expired)
+                && let Err(error) = session.takes().cancel(take).await
+            {
+                tracing::warn!(%take, %error, "the route's unsigned take not released");
+            }
+        }
+        outcome
+    }
+
+    /// What LaMarge's part moved to the wallet once every transfer ended unpaid; otherwise the
+    /// error that stopped it. Unfunded, untaken transfers are cancelled first.
+    async fn release(&self, move_id: MoveId, stop: Stop) -> Result<Amount> {
+        let Stop::Failed(error) = stop else { return Ok(Amount::ZERO) };
         let session = self.session;
         let mut ids: Vec<TransferId> = session
             .moves()

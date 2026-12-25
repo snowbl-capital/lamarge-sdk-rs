@@ -4,6 +4,17 @@ All notable changes to this crate are documented here. The format is based on [K
 
 ## [Unreleased]
 
+## [0.10.7] - 2026-12-25
+
+### Changed
+
+- `move_funds` signs a two-take route from Lighter or Aster at once (`RouteRequest::grouped`): the first take's delivery stays in LaMarge's escrow, which pays the second, so the payer's wallet sends nothing. Through GMX the second take needed the payer's own `transferOut`, and so gas on Arbitrum. One LaMarge cannot group goes take by take as before, except through GMX: its take is released and the part ends unpaid. A route already running take by take goes on so.
+- `RouteRequest::keep_floor` on a grouped route: a second take delivering less than `then.min_out` ends in `Error::RouteNotCommitted` with nothing signed, and a continuation asks for that floor less what the route's own second take delivered, not for all of it again.
+
+### Fixed
+
+- A continuation of a grouped route through GMX, paid from the escrow, no longer needs a `TransactionSender`.
+
 ## [0.10.6] - 2026-12-22
 
 ### Fixed

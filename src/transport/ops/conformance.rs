@@ -13,16 +13,13 @@ struct SpecOp {
     auth: Option<AuthTier>,
 }
 
-/// Public operations by id; `x-excluded` ones are dropped.
+/// The spec's operations by id.
 fn spec_ops(spec: &Value) -> BTreeMap<String, SpecOp> {
     let default_security = spec.get("security").cloned().unwrap_or(Value::Array(Vec::new()));
     let mut ops = BTreeMap::new();
     for (path, item) in spec["paths"].as_object().expect("paths") {
         for (method, operation) in item.as_object().expect("path item") {
             if !matches!(method.as_str(), "get" | "post" | "put" | "delete" | "patch") {
-                continue;
-            }
-            if operation.get("x-excluded").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
             let id = operation["operationId"].as_str().expect("operationId").to_owned();
@@ -156,16 +153,4 @@ fn ops_are_secret_exactly_when_an_answer_holds_a_secret() {
         .map(|op| op.id)
         .collect();
     assert!(wrong.is_empty(), "secret flag differs from the spec: {wrong:?}");
-}
-
-#[test]
-fn excluded_operations_are_dropped() {
-    // The public spec has no excluded operation left to test against.
-    let spec = serde_json::json!({"paths": {"/v1/a": {
-        "get": {"operationId": "kept"},
-        "post": {"operationId": "dropped", "x-excluded": true},
-    }}});
-    let ops = spec_ops(&spec);
-    assert!(ops.contains_key("kept"));
-    assert!(!ops.contains_key("dropped"));
 }

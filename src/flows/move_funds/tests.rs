@@ -11,7 +11,7 @@ use super::*;
 use crate::{
     SendFuture, SendStatus, StatusFuture, Transaction,
     error::VerificationKind,
-    flows::transfer::tests::simulated,
+    flows::{route, transfer::tests::simulated},
     model::MoveEndpoint,
     protocol::{
         cctp, gmx,
@@ -44,6 +44,11 @@ fn case(name: &str, payer: Address) -> Value {
         .replace(dead, &format!("{payer:#x}"));
     serde_json::from_str(&text).unwrap()
 }
+
+/// The takes of a move's route and its second transfer.
+const TAKES: [&str; 2] =
+    ["0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6b01", "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6b02"];
+const T2: &str = "0192f1c2-3d4e-7f00-8a1b-2c3d4e5f6a11";
 
 /// What the server holds of the move and its bridges.
 struct Api {
@@ -1789,4 +1794,171 @@ fn a_take_reads_its_gain_and_a_step_from_a_server_before_none() {
     };
     assert_eq!(step(Some("649491")), Some(crate::types::Amount::from(649_491u64)));
     assert_eq!(step(None), None);
+}
+
+/// A move LaMarge fills whole from Lighter to Aster through `via`, its first take's fill edited by
+/// `first`; `grouped` is its route's state, none when LaMarge refuses to group it.
+async fn through(via: &str, grouped: Option<&str>, first: impl FnOnce(&mut Value)) -> Scenario {
+    let hundred = HUNDRED.to_string();
+    let leg = |from: &str, to: &str| {
+        json!({"from": from, "to": to, "amount_in": hundred, "amount_out": hundred, "parts": 1,
+               "taker_fee": "0", "taker_fee_bps": 0})
+    };
+    let part = json!({"budget": hundred, "eta_seconds": 60, "route": {
+        "from": "lighter", "to": "aster", "amount_in": hundred, "amount_out": hundred,
+        "capped": false, "destination": "venue", "minimum_received": null,
+        "legs": [leg("lighter", via), leg(via, "aster")],
+    }});
+    let ends = (json!({"venue": "lighter"}), json!({"venue": "aster"}));
+    let amounts = (HUNDRED, 90_000_000);
+    let plan = quote(Some(part), None, 0, None);
+    let s = Scenario::new(ends, amounts, plan, "hyperliquid_to_arbitrum", None).await;
+    let mut paid = route::tests::settled(TAKES[0], TAKES[0], ("lighter", via), &hundred, "escrow");
+    first(&mut paid);
+    let onward = route::tests::settled(TAKES[1], TAKES[1], (via, "aster"), &hundred, "venue");
+    for (take, fill) in TAKES.into_iter().zip([paid.clone(), onward]) {
+        let mut preparation = fixture("take_preparation");
+        preparation["to_sign"] = json!([]);
+        preparation["take"]["id"] = json!(take);
+        preparation["take"]["fills"] = json!([fill]);
+        let preparation = Mutex::new(preparation);
+        Mock::given(wiremock::matchers::path(format!("/v1/takes/{take}")))
+            .respond_with(move |request: &Request| {
+                let mut preparation = preparation.lock().unwrap();
+                if request.method.as_str() == "DELETE" {
+                    preparation["take"]["fills"][0]["state"] = json!("EXPIRED");
+                    preparation["take"]["fills"][0]["maker_leg"] = json!("ABANDONED");
+                    return ResponseTemplate::new(204);
+                }
+                ok(preparation.clone())
+            })
+            .mount(&s.harness.server)
+            .await;
+    }
+    let me = s.harness.address();
+    let chain = |venue: &str| deployments::chain(&venue.parse().unwrap()).unwrap().id;
+    let mut intent = route::tests::intent(&json!({
+        "id": T1, "client_take_id": format!("transfer:{T1}"), "from": "lighter", "to": via,
+        "from_chain_id": chain("lighter"), "to_chain_id": chain(via), "take_id": TAKES[0],
+        "take_final": true, "continuable": "0",
+    }));
+    let second = route::tests::intent(&json!({
+        "id": T2, "client_transfer_id": format!("grouped:{T1}"),
+        "client_take_id": format!("transfer:{T2}"), "from": via, "to": "aster",
+        "from_chain_id": chain(via), "to_chain_id": chain("aster"), "take_id": TAKES[1],
+        "amount_in": hundred, "min_out": "90000000", "payer": me, "recipient": me,
+        "previous_transfer_id": T1,
+    }));
+    s.harness.mount("GET", &format!("/v1/transfers/{T2}"), vec![ok(second)]).await;
+    if let Some(state) = grouped {
+        intent["grouped"] = json!({"state": state, "second_transfer_id": T2,
+            "first_take_id": TAKES[0], "second_take_id": TAKES[1], "commit_by": time(40)});
+    }
+    let refused = ResponseTemplate::new(409).set_body_json(json!({"error": {
+        "code": "STATE_CONFLICT", "message": "m", "reason": "grouped_unavailable",
+        "retryable": false,
+    }}));
+    s.harness.mount("POST", &format!("/v1/transfers/{T1}/grouped"), vec![refused]).await;
+    let history = json!({"data": [], "has_more": false, "next_cursor": null});
+    s.harness.mount("GET", "/v1/transfers", vec![ok(history)]).await;
+    let intent = Arc::new(Mutex::new(intent));
+    let created = Arc::clone(&intent);
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/transfers"))
+        .respond_with(move |request: &Request| {
+            let body: Value = request.body_json().unwrap();
+            let mut row = created.lock().unwrap();
+            for (field, value) in body.as_object().unwrap() {
+                row[field] = value.clone();
+            }
+            row["then"]["chain_id"] = json!(deployments::ASTER.id);
+            ok(row.clone())
+        })
+        .mount(&s.harness.server)
+        .await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path(format!("/v1/transfers/{T1}")))
+        .respond_with(move |_: &Request| ok(intent.lock().unwrap().clone()))
+        .mount(&s.harness.server)
+        .await;
+    s.edit(|api| api.transfers = vec![json!({"id": T1, "final": true})]);
+    s
+}
+
+/// The fill reserved, nothing signed.
+fn reserved(fill: &mut Value) {
+    fill["state"] = json!("RESERVED");
+    fill["payment_leg"] = json!("NONE");
+    fill["maker_leg"] = json!("NONE");
+    fill["transactions"] = json!([]);
+    for field in
+        ["signed_at", "maker_claimed_at", "maker_destination", "delivery_hash", "payment_locked_at"]
+    {
+        fill[field] = Value::Null;
+    }
+}
+
+/// The unallocated amount the move closed with.
+fn unallocated(s: &Scenario) -> Value {
+    s.closed().unwrap()["unallocated"].clone()
+}
+
+#[tokio::test]
+async fn a_route_from_lighter_through_gmx_is_signed_at_once_and_needs_no_sender() {
+    let s = through("gmx", Some("closed"), |_| ()).await;
+    let session = s.harness.session_with(s.journal.clone()).await;
+    closed(session.move_funds(&s.request).await);
+    closed(session.move_funds(&s.request).await);
+    let posted = s.harness.bodies("POST", "/v1/transfers").await;
+    assert!(posted.iter().all(|body| body.get("previous_transfer_id").is_none()), "{posted:?}");
+    assert_eq!(unallocated(&s), "0");
+}
+
+#[tokio::test]
+async fn through_gmx_a_route_lamarge_cannot_group_releases_its_take_and_ends_unpaid() {
+    let s = through("gmx", None, reserved).await;
+    closed(s.run().await);
+    assert_eq!(s.count("POST", &format!("/v1/transfers/{T1}/grouped")).await, 1);
+    assert_eq!(s.count("DELETE", &format!("/v1/takes/{}", TAKES[0])).await, 1);
+    assert!(s.sent().is_empty(), "never the payer's own transferOut");
+    assert_eq!(s.harness.flow_signatures(), 0);
+    assert_eq!(unallocated(&s), HUNDRED.to_string());
+}
+
+#[tokio::test]
+async fn a_route_lamarge_cannot_group_goes_leg_by_leg_through_hyperliquid_or_once_signed_alone() {
+    for via in ["hyperliquid", "gmx"] {
+        let s = through(via, None, |_| ()).await;
+        // Its first take was paid: nothing is left to do but follow it, on both runs.
+        closed(s.run().await);
+        closed(s.run().await);
+        assert_eq!(s.count("POST", &format!("/v1/transfers/{T1}/grouped")).await, 1, "{via}");
+        assert_eq!(s.count("DELETE", &format!("/v1/takes/{}", TAKES[0])).await, 0, "{via}");
+        assert_eq!(unallocated(&s), "0", "{via}");
+    }
+}
+
+#[tokio::test]
+async fn a_move_already_running_leg_by_leg_goes_on_so() {
+    let s = through("gmx", None, |_| ()).await;
+    let session = s.harness.session_with(s.journal.clone()).await;
+    let pointer = TransferPointer { intent: T1.parse().unwrap() };
+    let key = session.record_key(&format!("transfer:{MOVE}.t"));
+    records::save(&s.journal, &key, &pointer, false).await.unwrap();
+    closed(s.run().await);
+    assert_eq!(s.count("POST", &format!("/v1/transfers/{T1}/grouped")).await, 0);
+    assert_eq!(unallocated(&s), "0");
+}
+
+#[tokio::test]
+async fn a_route_signed_at_once_whose_first_take_was_never_paid_frees_its_share() {
+    let s = through("gmx", Some("closed"), |fill| {
+        reserved(fill);
+        fill["state"] = json!("EXPIRED");
+        fill["maker_leg"] = json!("ABANDONED");
+        fill["signed_at"] = json!(time(-60));
+    })
+    .await;
+    closed(s.run().await);
+    assert_eq!(unallocated(&s), HUNDRED.to_string());
 }

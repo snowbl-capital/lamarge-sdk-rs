@@ -167,7 +167,8 @@ impl RouteRequest {
         self
     }
 
-    /// Treats `then.min_out` as a floor: a smaller second take still asks for all of it.
+    /// Treats `then.min_out` as a floor: a smaller second take still asks for all of it, less what
+    /// a grouped route's own second take delivered.
     #[must_use]
     pub const fn keep_floor(mut self, keep: bool) -> Self {
         self.keep_floor = keep;
@@ -213,12 +214,16 @@ impl RouteRequest {
         }
     }
 
-    /// Its share of `then.min_out`, or all of it with [`Self::keep_floor`].
-    fn least_out(&self, amount: U256) -> Option<U256> {
+    /// The least a second take of `amount` delivers: its share of `then.min_out`; with
+    /// [`Self::keep_floor`], all of it less what the route already delivered (`onward`), never
+    /// under that share.
+    fn least_out(&self, amount: U256, onward: U256) -> Option<U256> {
+        let floor = self.then.min_out.get();
+        let share = floor.checked_mul(amount)? / self.then.amount_in.get();
         if self.keep_floor {
-            return Some(self.then.min_out.get());
+            return Some(floor.saturating_sub(onward).max(share.min(floor)));
         }
-        Some(self.then.min_out.get().checked_mul(amount)? / self.then.amount_in.get())
+        Some(share)
     }
 }
 
@@ -425,6 +430,8 @@ struct Delivered {
     received: U256,
     released: Option<DateTime<Utc>>,
     kept: bool,
+    /// What the grouped route's own second take delivered on `to`.
+    onward: U256,
 }
 
 impl Run<'_> {
@@ -495,7 +502,7 @@ impl Run<'_> {
 
         let take = fills.first().map(|fill| fill.take_id).or(first.take_id);
         let deadline = Instant::now() + request.arrival_timeout;
-        let arrived = loop {
+        let mut arrived = loop {
             if let Some(arrived) = delivered(&fills) {
                 break arrived;
             }
@@ -520,6 +527,7 @@ impl Run<'_> {
                 .collect(),
             None => Vec::new(),
         };
+        arrived.onward = claimed_out(&paid).ok_or(differs(details::AMOUNT_OUT))?;
         let grouped_second = grouped.as_ref().map(|route| route.second_transfer_id);
         let settled = |first: TransferIntent, second_fills, second_transfer| {
             let left = first.continuable;
@@ -620,7 +628,8 @@ impl Run<'_> {
         if amount.is_zero() || hundredfold.is_none_or(|value| value < planned) {
             return Ok(settled(first, paid, grouped_second));
         }
-        let min_out = request.least_out(amount).ok_or(differs(details::AMOUNT_OUT))?;
+        let min_out =
+            request.least_out(amount, arrived.onward).ok_or(differs(details::AMOUNT_OUT))?;
         self.wait_for_funds(&first, amount, &arrived, deadline, grouped_second).await?;
         let client_id = match &latest {
             Some(latest) => super::client_id(format!("renew:{}", latest.id))?,
@@ -774,7 +783,7 @@ impl Run<'_> {
         arrived: &Delivered,
     ) -> Step<(TransferId, Vec<Fill>)> {
         let request = self.request;
-        let floor = request.least_out(second.amount_in.get());
+        let floor = request.least_out(second.amount_in.get(), arrived.onward);
         let ok = second.previous_transfer_id == Some(first.id)
             && second.from == request.via
             && second.to == request.to
@@ -977,6 +986,18 @@ impl Run<'_> {
             .try_fold(U256::ZERO, |sum, fill| sum.checked_add(fill.amount_out.get()))
             .ok_or(differs(details::AMOUNT_OUT))?;
         crate::protocol::check_route_intent(first, &second, self.hub.address(), delivers)?;
+        if request.keep_floor {
+            let out = second_take
+                .take
+                .fills
+                .iter()
+                .try_fold(U256::ZERO, |sum, fill| sum.checked_add(fill.amount_out.get()))
+                .ok_or(differs(details::AMOUNT_OUT))?;
+            // The second take is priced on what the first delivers, its floor in proportion.
+            if out < request.then.min_out.get() {
+                return Err(not_committed_by(first.id, &route, RouteNotCommitted::Unavailable));
+            }
+        }
         let balances = self.session.account().balances().await?;
         let first_intent =
             take::intent(self.session, &request.first_terms(self.hub.address()), &balances)?;
@@ -1076,12 +1097,19 @@ fn delivered(fills: &[Fill]) -> Option<Delivered> {
     }
     let claimed: Vec<&Fill> =
         fills.iter().filter(|fill| fill.maker_leg == MakerLeg::Claimed).collect();
-    let received =
-        claimed.iter().try_fold(U256::ZERO, |sum, fill| sum.checked_add(fill.amount_out.get()))?;
+    let received = claimed_out(fills)?;
     let released = claimed.iter().filter_map(|fill| fill.maker_claimed_at).max();
     let kept = !claimed.is_empty()
         && claimed.iter().all(|fill| fill.maker_destination == Some(MakerDestination::Escrow));
-    Some(Delivered { received, released, kept })
+    Some(Delivered { received, released, kept, onward: U256::ZERO })
+}
+
+/// What the claimed `fills` delivered.
+fn claimed_out(fills: &[Fill]) -> Option<U256> {
+    fills
+        .iter()
+        .filter(|fill| fill.maker_leg == MakerLeg::Claimed)
+        .try_fold(U256::ZERO, |sum, fill| sum.checked_add(fill.amount_out.get()))
 }
 
 /// What `row` holds for a continuation: the escrow balance for a kept delivery, else withdrawable
@@ -1122,4 +1150,4 @@ fn not_committed_by(first: TransferId, route: &GroupedRoute, reason: RouteNotCom
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::flows) mod tests;
